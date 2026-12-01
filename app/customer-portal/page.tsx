@@ -750,6 +750,7 @@ export default function CustomerReportPortal() {
         color: item.color || undefined,
         gradStart: item.grad_start || undefined,
         gradEnd: item.grad_end || undefined,
+        price: Number(item.default_price ?? item.price ?? 0),
       }));
     }
     return [];
@@ -1067,6 +1068,8 @@ export default function CustomerReportPortal() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [savingAdmin, setSavingAdmin] = useState(false);
+  const [selectedAdminProductBarcode, setSelectedAdminProductBarcode] =
+    useState("");
 
   const [photoFiles, setPhotoFiles] = useState<{
     staffHolding: string[];
@@ -1119,6 +1122,73 @@ export default function CustomerReportPortal() {
   const selectedEditPromotion = promotions.find(
     (promotion) => String(promotion.id) === String(editForm.promotionId),
   );
+  const adminEditProducts = [
+    ...activeReportProducts,
+    ...(Array.isArray(editForm.products) ? editForm.products : [])
+      .filter(
+        (product: any) =>
+          String(product.item_scope || "OUR").toUpperCase() !== "COMPETITOR",
+      )
+      .filter(
+        (product: any) =>
+          !activeReportProducts.some(
+            (activeProduct) =>
+              String(activeProduct.barcode).trim() ===
+              String(product.barcode || "").trim(),
+          ),
+      )
+      .map((product: any) => {
+        const catalogProduct = reportProducts.find(
+          (item) =>
+            String(item.barcode).trim() ===
+            String(product.barcode || "").trim(),
+        );
+        return {
+          ...catalogProduct,
+          ...product,
+          barcode: String(product.barcode || "").trim(),
+          label:
+            product.descriptions || catalogProduct?.label || product.barcode,
+        };
+      }),
+  ];
+  const availableAdminProducts = reportProducts
+    .filter(
+      (product) =>
+        product.barcode &&
+        String(product.companyType || "Company").toLowerCase() !==
+          "competitor" &&
+        !(editForm.products || []).some(
+          (existing: any) =>
+            String(existing.barcode || "").trim() ===
+            String(product.barcode).trim(),
+        ),
+    )
+    .sort((left, right) => left.label.localeCompare(right.label, "th"));
+
+  const handleAddAdminProduct = () => {
+    const product = availableAdminProducts.find(
+      (item) => String(item.barcode) === selectedAdminProductBarcode,
+    );
+    if (!product) return;
+
+    setEditForm((current: any) => ({
+      ...current,
+      products: [
+        ...(Array.isArray(current.products) ? current.products : []),
+        {
+          barcode: product.barcode,
+          descriptions: product.label,
+          item_scope: "OUR",
+          price_our: product.price || 0,
+          stock_before: 0,
+          sales_qty: 0,
+          stock_after: 0,
+        },
+      ],
+    }));
+    setSelectedAdminProductBarcode("");
+  };
 
   useEffect(() => {
     let isCurrent = true;
@@ -4591,17 +4661,41 @@ export default function CustomerReportPortal() {
 
               {/* 3. ยอดขาย สต๊อก และราคาขายสินค้าจาก catalog */}
               <div className="p-3 bg-emerald-50/50 rounded-xl border border-emerald-100 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <span className="font-bold text-emerald-900 block">
                     📦 ยอดขาย สต๊อก และราคาขายสินค้าทั้งหมด
                   </span>
-                  <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
-                    {activeReportProducts.length} SKU
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
+                      {adminEditProducts.length} SKU
+                    </span>
+                    <select
+                      value={selectedAdminProductBarcode}
+                      onChange={(event) =>
+                        setSelectedAdminProductBarcode(event.target.value)
+                      }
+                      className="min-w-0 flex-1 rounded-lg border border-emerald-200 bg-white p-2 text-[10px] font-bold sm:w-64 sm:flex-none"
+                    >
+                      <option value="">เลือกสินค้าเพื่อเพิ่ม</option>
+                      {availableAdminProducts.map((product) => (
+                        <option key={product.barcode} value={product.barcode}>
+                          {product.label} ({product.barcode})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleAddAdminProduct}
+                      disabled={!selectedAdminProductBarcode}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <PlusCircle size={13} /> เพิ่มสินค้า
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {activeReportProducts.map((prod) => {
+                  {adminEditProducts.map((prod) => {
                     // Helper ดึงค่า
                     const getProdVal = (
                       field:
@@ -4691,15 +4785,34 @@ export default function CustomerReportPortal() {
                       let prods = Array.isArray(updated.products)
                         ? [...updated.products]
                         : [];
+                      const databaseField =
+                        (
+                          {
+                            stockBefore: "stock_before",
+                            salesQty: "sales_qty",
+                            stockAfter: "stock_after",
+                            priceOur: "price_our",
+                          } as Record<string, string>
+                        )[field] || field;
                       const idx = prods.findIndex(
                         (product: any) =>
                           String(product.barcode || "").trim() ===
                           String(prod.barcode || "").trim(),
                       );
                       if (idx >= 0) {
-                        prods[idx] = { ...prods[idx], [field]: val };
+                        prods[idx] = {
+                          ...prods[idx],
+                          [field]: val,
+                          [databaseField]: val,
+                        };
                       } else {
-                        prods.push({ barcode: prod.barcode, [field]: val });
+                        prods.push({
+                          barcode: prod.barcode,
+                          descriptions: prod.label,
+                          item_scope: "OUR",
+                          [field]: val,
+                          [databaseField]: val,
+                        });
                       }
                       updated.products = prods;
 
