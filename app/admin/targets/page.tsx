@@ -215,7 +215,7 @@ export default function AdminTargetManagement() {
     );
     if (ourItems.length === 0) return;
     setProductRows(
-      ourItems.slice(0, 10).map((item: any) => {
+      ourItems.map((item: any) => {
         const code = String(item.product_code || "");
         const prod = productsList.find(
           (p) => String(p.code) === code || String(p.id) === code,
@@ -233,15 +233,6 @@ export default function AdminTargetManagement() {
   };
 
   const handleAddProductRow = () => {
-    if (productRows.length >= 10) {
-      Swal.fire(
-        "เพิ่มสินค้าไม่ได้",
-        "กำหนดสินค้าได้สูงสุด 10 รายการค่ะ",
-        "warning",
-      );
-      return;
-    }
-
     setProductRows([
       ...productRows,
       {
@@ -322,21 +313,49 @@ export default function AdminTargetManagement() {
       item.price_blue90,
       item.price_orange100,
     ];
-    const savedRows = Array.from({ length: 10 }, (_, index) => {
-      const productId = item[`product${index + 1}_id`];
-      const foundProd = productsList.find(
-        (product) => String(product.id) === String(productId),
-      );
+    const savedRows: Array<{
+      company: string;
+      category: string;
+      brand: string;
+      productId: string;
+      target: number;
+      price: number;
+    }> =
+      Array.isArray(item.product_targets) && item.product_targets.length > 0
+        ? item.product_targets.map((row: any) => {
+            const productId = row.product_id;
+            const foundProd = productsList.find(
+              (product) => String(product.id) === String(productId),
+            );
 
-      return {
-        company: foundProd?.company || "",
-        category: foundProd?.category || "",
-        brand: foundProd?.brand || "",
-        productId: productId == null ? "" : String(productId),
-        target: Number(item[`target${index + 1}`] ?? legacyTargets[index] ?? 0),
-        price: Number(item[`price${index + 1}`] ?? legacyPrices[index] ?? 0),
-      };
-    });
+            return {
+              company: foundProd?.company || "",
+              category: foundProd?.category || "",
+              brand: foundProd?.brand || "",
+              productId: productId == null ? "" : String(productId),
+              target: Number(row.target || 0),
+              price: Number(row.price || 0),
+            };
+          })
+        : Array.from({ length: 10 }, (_, index) => {
+            const productId = item[`product${index + 1}_id`];
+            const foundProd = productsList.find(
+              (product) => String(product.id) === String(productId),
+            );
+
+            return {
+              company: foundProd?.company || "",
+              category: foundProd?.category || "",
+              brand: foundProd?.brand || "",
+              productId: productId == null ? "" : String(productId),
+              target: Number(
+                item[`target${index + 1}`] ?? legacyTargets[index] ?? 0,
+              ),
+              price: Number(
+                item[`price${index + 1}`] ?? legacyPrices[index] ?? 0,
+              ),
+            };
+          });
     const lastConfiguredRow = savedRows.reduce(
       (lastIndex, row, index) =>
         row.productId || row.target !== 0 || row.price !== 0
@@ -345,7 +364,9 @@ export default function AdminTargetManagement() {
       -1,
     );
 
-    if (lastConfiguredRow >= 0) {
+    if (Array.isArray(item.product_targets) && item.product_targets.length) {
+      setProductRows(savedRows);
+    } else if (lastConfiguredRow >= 0) {
       setProductRows(savedRows.slice(0, lastConfiguredRow + 1));
     } else {
       setProductRows([
@@ -457,7 +478,7 @@ export default function AdminTargetManagement() {
       price_green90: productRows[0]?.price || 0,
       price_blue90: productRows[1]?.price || 0,
       price_orange100: productRows[2]?.price || 0,
-      products: productRows.slice(0, 10).map((row) => ({
+      products: productRows.map((row) => ({
         product_id: row.productId || null,
         target: Number(row.target || 0),
         price: Number(row.price || 0),
@@ -1078,44 +1099,50 @@ export default function AdminTargetManagement() {
                       )?.calculation_period ||
                       "DAILY";
 
-                    const targetValues = Array.from(
-                      { length: 10 },
-                      (_, index) => {
-                        const target = item[`target${index + 1}`];
-                        if (
-                          target !== null &&
-                          target !== undefined &&
-                          target !== ""
-                        ) {
-                          return Number(target);
-                        }
-                        const legacyTargets = [
-                          item.target_green90,
-                          item.target_blue90,
-                          item.target_orange100,
-                        ];
-                        return Number(legacyTargets[index] || 0);
-                      },
-                    );
-                    const priceValues = Array.from(
-                      { length: 10 },
-                      (_, index) => {
-                        const price = item[`price${index + 1}`];
-                        if (
-                          price !== null &&
-                          price !== undefined &&
-                          price !== ""
-                        ) {
-                          return Number(price);
-                        }
-                        const legacyPrices = [
-                          item.price_green90,
-                          item.price_blue90,
-                          item.price_orange100,
-                        ];
-                        return Number(legacyPrices[index] || 0);
-                      },
-                    );
+                    const targetValues: number[] =
+                      Array.isArray(item.product_targets) &&
+                      item.product_targets.length > 0
+                        ? item.product_targets.map((row: any) =>
+                            Number(row.target || 0),
+                          )
+                        : Array.from({ length: 10 }, (_, index) => {
+                            const target = item[`target${index + 1}`];
+                            if (
+                              target !== null &&
+                              target !== undefined &&
+                              target !== ""
+                            ) {
+                              return Number(target);
+                            }
+                            const legacyTargets = [
+                              item.target_green90,
+                              item.target_blue90,
+                              item.target_orange100,
+                            ];
+                            return Number(legacyTargets[index] || 0);
+                          });
+                    const priceValues: number[] =
+                      Array.isArray(item.product_targets) &&
+                      item.product_targets.length > 0
+                        ? item.product_targets.map((row: any) =>
+                            Number(row.price || 0),
+                          )
+                        : Array.from({ length: 10 }, (_, index) => {
+                            const price = item[`price${index + 1}`];
+                            if (
+                              price !== null &&
+                              price !== undefined &&
+                              price !== ""
+                            ) {
+                              return Number(price);
+                            }
+                            const legacyPrices = [
+                              item.price_green90,
+                              item.price_blue90,
+                              item.price_orange100,
+                            ];
+                            return Number(legacyPrices[index] || 0);
+                          });
                     const rowCalculatedRevenue = targetValues.reduce(
                       (total, target, index) =>
                         total + target * priceValues[index],

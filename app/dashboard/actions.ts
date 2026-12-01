@@ -130,6 +130,16 @@ function checkIsBigC(code: string = "", name: string = "") {
 }
 
 function getStoreTargetPacks(target: any): number {
+  if (
+    Array.isArray(target?.product_targets) &&
+    target.product_targets.length > 0
+  ) {
+    return target.product_targets.reduce(
+      (sum: number, row: any) => sum + Number(row?.target || 0),
+      0,
+    );
+  }
+
   const productTargets = Array.from(
     { length: 10 },
     (_, index) => target?.[`target${index + 1}`],
@@ -415,25 +425,23 @@ export async function saveStoreTargetAction(payload: {
 }) {
   const supabase = await getAdminClientInstance();
   try {
-    const productRows = (
-      payload.products ?? [
-        {
-          product_id: payload.product1_id ?? null,
-          target: payload.target1 ?? payload.target_green90 ?? 0,
-          price: payload.price1 ?? payload.price_green90 ?? 150,
-        },
-        {
-          product_id: payload.product2_id ?? null,
-          target: payload.target2 ?? payload.target_blue90 ?? 0,
-          price: payload.price2 ?? payload.price_blue90 ?? 142,
-        },
-        {
-          product_id: payload.product3_id ?? null,
-          target: payload.target3 ?? payload.target_orange100 ?? 0,
-          price: payload.price3 ?? payload.price_orange100 ?? 100,
-        },
-      ]
-    ).slice(0, 10);
+    const productRows = payload.products ?? [
+      {
+        product_id: payload.product1_id ?? null,
+        target: payload.target1 ?? payload.target_green90 ?? 0,
+        price: payload.price1 ?? payload.price_green90 ?? 150,
+      },
+      {
+        product_id: payload.product2_id ?? null,
+        target: payload.target2 ?? payload.target_blue90 ?? 0,
+        price: payload.price2 ?? payload.price_blue90 ?? 142,
+      },
+      {
+        product_id: payload.product3_id ?? null,
+        target: payload.target3 ?? payload.target_orange100 ?? 0,
+        price: payload.price3 ?? payload.price_orange100 ?? 100,
+      },
+    ];
 
     const green = Number(payload.target_green90 ?? productRows[0]?.target ?? 0);
     const blue = Number(payload.target_blue90 ?? productRows[1]?.target ?? 0);
@@ -472,17 +480,18 @@ export async function saveStoreTargetAction(payload: {
       price_orange100: priceOrange,
       target_packs: totalPacks,
       target_revenue: totalRevenue,
+      product_targets: productRows,
       target_month: new Date().toISOString().split("T")[0],
     };
 
-    productRows.forEach((row, index) => {
+    productRows.slice(0, 10).forEach((row, index) => {
       upsertData[`product${index + 1}_id`] =
         row.product_id == null ? null : String(row.product_id);
       upsertData[`target${index + 1}`] = Number(row.target || 0);
       upsertData[`price${index + 1}`] = Number(row.price || 0);
     });
 
-    for (let index = productRows.length; index < 10; index += 1) {
+    for (let index = Math.min(productRows.length, 10); index < 10; index += 1) {
       upsertData[`product${index + 1}_id`] = null;
       upsertData[`target${index + 1}`] = 0;
       upsertData[`price${index + 1}`] = 0;
