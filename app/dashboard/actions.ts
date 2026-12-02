@@ -1465,10 +1465,12 @@ export async function getAdminSalarySummaryReportAction(params?: {
       .from("store_targets")
       .select("*");
     const storeTargetsByPromotion = new Map<string, any>();
+    const storeTargetsByStore = new Map<string, any>();
     const monthlyStoreTargetsByStore = new Map<string, any>();
     for (const target of storeTargetRows || []) {
       const storeCode = String(target.store_code || "").trim();
       if (!storeCode) continue;
+      storeTargetsByStore.set(storeCode, target);
       if (target.promotion_id != null) {
         storeTargetsByPromotion.set(
           `${storeCode}:${target.promotion_id}`,
@@ -1608,9 +1610,15 @@ export async function getAdminSalarySummaryReportAction(params?: {
       );
 
       const storeKey = String(rep.store_code || "").trim();
-      const candidatePromo = rep.promotion_id
+      const linkedStoreTarget = storeTargetsByStore.get(storeKey) || null;
+      const reportPromotion = rep.promotion_id
         ? promotionsById.get(String(rep.promotion_id))
         : null;
+      const candidatePromo =
+        reportPromotion ||
+        (linkedStoreTarget?.promotion_id
+          ? promotionsById.get(String(linkedStoreTarget.promotion_id))
+          : null);
       const promotion =
         candidatePromo && isDateWithinPromotionRange(dateKey, candidatePromo)
           ? candidatePromo
@@ -1624,6 +1632,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
         (promotion?.id
           ? storeTargetsByPromotion.get(`${storeKey}:${promotion.id}`)
           : null) ||
+        (!promotion ? linkedStoreTarget : null) ||
         (storeKey ? monthlyStoreTargetsByStore.get(storeKey) : null) ||
         null;
       const rules =
@@ -1682,9 +1691,10 @@ export async function getAdminSalarySummaryReportAction(params?: {
               return sum;
             }
             const barcode = String(product.barcode || "").trim();
-            const factor = Number.isFinite(Number(product.credit_factor))
-              ? Number(product.credit_factor)
-              : targetByBarcode.get(barcode);
+            const snapshotFactor = Number(product.credit_factor);
+            const factor =
+              targetByBarcode.get(barcode) ??
+              (Number.isFinite(snapshotFactor) ? snapshotFactor : undefined);
             return factor === undefined
               ? sum
               : sum + Number(product.sales_qty || 0) * factor;
@@ -3069,7 +3079,7 @@ export async function getCustomerFullActivityReport() {
       supabase
         .from("promotions")
         .select(
-          "id, staff_group, target_type, target_value, calculation_period, track_gift_inventory, gift_items",
+          "id, campaign_title, start_date, end_date, is_active, staff_group, target_type, target_value, calculation_period, track_gift_inventory, gift_items, items:promotion_items(item_scope, credit_factor, products(barcode))",
         ),
     ];
 
@@ -3100,10 +3110,14 @@ export async function getCustomerFullActivityReport() {
     const targetLookup = new Map<string, number>();
     const targetRevenueLookup = new Map<string, number>();
     const targetPromotionLookup = new Map<string, string>();
+    const targetPromotionIdLookup = new Map<string, string>();
     for (const target of (targetsRes.data || []) as any[]) {
       if (!target?.store_code) continue;
       const code = String(target.store_code).trim();
       targetLookup.set(code, getStoreTargetPacks(target));
+      if (target.promotion_id != null) {
+        targetPromotionIdLookup.set(code, String(target.promotion_id));
+      }
       const productRevenue = Array.from({ length: 10 }, (_, i) => {
         return (
           Number(target[`target${i + 1}`] || 0) *
@@ -3290,31 +3304,56 @@ export async function getCustomerFullActivityReport() {
       const hasStoreTarget =
         (targetLookup.get(storeTargetKey) ?? 0) > 0 ||
         (targetRevenueLookup.get(storeTargetKey) ?? 0) > 0;
+      const withinPromotionDates = (promo: any) =>
+        Boolean(
+          promo &&
+          (!promo.start_date ||
+            !reportDay ||
+            reportDay >= String(promo.start_date).slice(0, 10)) &&
+          (!promo.end_date ||
+            !reportDay ||
+            reportDay <= String(promo.end_date).slice(0, 10)),
+        );
+      const reportPromotion = promotionList.find(
+        (promo) =>
+          row.promotion_id != null &&
+          String(promo.id) === String(row.promotion_id),
+      );
+      const linkedPromotionId = targetPromotionIdLookup.get(storeTargetKey);
+      const linkedPromotion = promotionList.find(
+        (promo) =>
+          linkedPromotionId != null && String(promo.id) === linkedPromotionId,
+      );
       const matchedPromotion =
-        promotionList.find(
-          (promo) =>
-            row.promotion_id != null &&
-            String(promo.id) === String(row.promotion_id),
-        ) ||
-        promotionList.find((promo) => {
-          if (!promo.is_active) return false;
-          if (
-            promo.start_date &&
-            reportDay < String(promo.start_date).slice(0, 10)
-          )
-            return false;
-          if (promo.end_date && reportDay > String(promo.end_date).slice(0, 10))
-            return false;
-          if (promo.target_type === "ALL") return true;
-          if (promo.target_type === "STORE_CODE") {
-            return String(promo.target_value) === storeTargetKey;
-          }
-          return (
-            promo.target_type === "COMPANY_TAG" &&
-            normalizeKey(promo.target_value) ===
-              normalizeKey(resolvedStoreAccount)
-          );
-        });
+        (withinPromotionDates(reportPromotion) ? reportPromotion : null) ||
+        (withinPromotionDates(linkedPromotion) ? linkedPromotion : null);
+      const resolvedPromotionId =
+        matchedPromotion?.id ?? row.promotion_id ?? null;
+      const campaignFactorByBarcode = new Map<string, number>();
+      for (const item of matchedPromotion?.items || []) {
+        if (String(item.item_scope || "OUR").toUpperCase() === "COMPETITOR") {
+          continue;
+        }
+        const barcode = String(
+          item.products?.barcode || item.barcode || "",
+        ).trim();
+        if (barcode) {
+          campaignFactorByBarcode.set(barcode, Number(item.credit_factor ?? 1));
+        }
+      }
+      const productsWithTargetCredit = productRows.map((product: any) => {
+        const barcode = String(product?.barcode || "").trim();
+        const snapshotFactor = Number(product?.credit_factor ?? 1);
+        const factor =
+          campaignFactorByBarcode.get(barcode) ??
+          (Number.isFinite(snapshotFactor) ? snapshotFactor : 1);
+        const quantity = Number(product?.sales_qty ?? product?.salesQty ?? 0);
+        return {
+          ...product,
+          target_credit_factor: factor,
+          target_credited_qty: quantity * factor,
+        };
+      });
       const promotionTarget = matchedPromotion
         ? summarizePromotion(matchedPromotion)
         : null;
@@ -3322,6 +3361,8 @@ export async function getCustomerFullActivityReport() {
       return {
         ...row,
         id: row.id,
+        promotion_id: resolvedPromotionId,
+        promotionId: resolvedPromotionId,
         userId,
         userName: resolvedUserName,
         storeCode: resolvedStoreCode,
@@ -3353,18 +3394,8 @@ export async function getCustomerFullActivityReport() {
         competitorPromo: row.competitor_promotion ?? row.competitorPromo ?? "",
         remark: row.remark ?? row.remark_store ?? row.remarkStore ?? "",
         activityPhotos: mergedPhotos,
-        products:
-          row.pg_daily_report_products ??
-          row.products ??
-          row.report_products ??
-          row.items ??
-          [],
-        pg_daily_report_products:
-          row.pg_daily_report_products ??
-          row.products ??
-          row.report_products ??
-          row.items ??
-          [],
+        products: productsWithTargetCredit,
+        pg_daily_report_products: productsWithTargetCredit,
       };
     });
 

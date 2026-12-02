@@ -415,7 +415,17 @@ function getProductInfo(row: any, barcode: string, isBigC: boolean = false) {
         sa = Number(sa);
       }
       const pr = Number(found.price_our ?? found.priceOur ?? 0);
-      return { stockBefore: sb, salesQty: sq, stockAfter: sa, priceOur: pr };
+      const targetCreditedQty = Number(
+        found.target_credited_qty ??
+          sq * Number(found.target_credit_factor ?? found.credit_factor ?? 1),
+      );
+      return {
+        stockBefore: sb,
+        salesQty: sq,
+        stockAfter: sa,
+        priceOur: pr,
+        targetCreditedQty,
+      };
     }
   }
 
@@ -4037,7 +4047,7 @@ export default function CustomerReportPortal() {
                         colSpan={activeReportProducts.length}
                         className="p-2 border-r border-slate-200 text-center bg-emerald-100/60 text-emerald-900"
                       >
-                        จำนวนขาย (แพ็ค)
+                        จำนวนขายจริง (รวมของแถม)
                       </th>
                       <th
                         colSpan={activeReportProducts.length}
@@ -4281,6 +4291,19 @@ export default function CustomerReportPortal() {
                                 Number(info.salesQty) > 0
                                   ? `+${info.salesQty}`
                                   : info.salesQty}
+                                {typeof info.salesQty === "number" &&
+                                  info.targetCreditedQty !== undefined &&
+                                  Number(info.targetCreditedQty) !==
+                                    Number(info.salesQty) && (
+                                    <span className="block text-[8px] font-bold text-sky-700">
+                                      Target:{" "}
+                                      {Number(
+                                        info.targetCreditedQty,
+                                      ).toLocaleString("th-TH", {
+                                        maximumFractionDigits: 2,
+                                      })}
+                                    </span>
+                                  )}
                               </td>
                             );
                           })}
