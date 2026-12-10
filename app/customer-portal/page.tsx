@@ -1195,8 +1195,28 @@ export default function CustomerReportPortal() {
   const selectedEditPromotion = promotions.find(
     (promotion) => String(promotion.id) === String(editForm.promotionId),
   );
+  const competitorItemsByBarcode = new Map<string, CompetitorItem>();
+  for (const item of selectedEditPromotion?.items || []) {
+    if (String(item.item_scope || "").toUpperCase() !== "COMPETITOR") continue;
+    const barcode = String(
+      item.products?.barcode || item.barcode || item.product_code || "",
+    ).trim();
+    if (!barcode) continue;
+    competitorItemsByBarcode.set(barcode, {
+      key: barcode,
+      label:
+        item.products?.descriptions ||
+        item.product_name ||
+        item.label ||
+        barcode,
+    });
+  }
+  const selectedEditCompetitorItems = Array.from(
+    competitorItemsByBarcode.values(),
+  );
+  const adminBaseProducts = editForm.id ? activeReportProducts : [];
   const adminEditProducts = [
-    ...activeReportProducts,
+    ...adminBaseProducts,
     ...(Array.isArray(editForm.products) ? editForm.products : [])
       .filter(
         (product: any) =>
@@ -1204,7 +1224,7 @@ export default function CustomerReportPortal() {
       )
       .filter(
         (product: any) =>
-          !activeReportProducts.some(
+          !adminBaseProducts.some(
             (activeProduct) =>
               String(activeProduct.barcode).trim() ===
               String(product.barcode || "").trim(),
@@ -1301,23 +1321,6 @@ export default function CustomerReportPortal() {
 
   const [salarySummaryData, setSalarySummaryData] = useState<any[]>([]);
 
-  // 🏷️ ดึงรอบโปรโมชั่นจาก Supabase โดยตรง
-  const fetchPromotionsData = async () => {
-    try {
-      const { data, error } = await supabase
-        .from("promotions")
-        .select("*")
-        .order("created_at", { ascending: false });
-
-      if (!error && data) {
-        return { success: true, data };
-      }
-    } catch (e) {
-      console.warn("Unable to fetch promotions:", e);
-    }
-    return { success: false, data: [] };
-  };
-
   const loadPortalData = async () => {
     setLoading(true);
     try {
@@ -1330,11 +1333,7 @@ export default function CustomerReportPortal() {
       setReportData(normalizedRows);
       setFilteredData(normalizedRows);
       setAttendanceWages((res as any).attendanceWages || []);
-
-      const promoRes = await fetchPromotionsData();
-      if (promoRes.success) {
-        setPromotions(promoRes.data || []);
-      }
+      setPromotions(res.promotions || []);
       const receiptRes = await getPromotionGiftReceiptsAction();
       if (receiptRes.success) {
         setGiftReceipts(receiptRes.data);
@@ -4497,9 +4496,9 @@ export default function CustomerReportPortal() {
 
       {/* 🛠️ MODAL สำหรับ ADMIN บันทึก/แก้ไข รายงานย้อนหลัง + แนบรูปภาพ */}
       {isAdmin && isEditModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto no-print">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl overflow-hidden my-8">
-            <div className="bg-slate-800 text-white p-4 flex justify-between items-center">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 overflow-hidden no-print">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl h-[calc(100vh-1.5rem)] max-h-[calc(100vh-1.5rem)] flex flex-col overflow-hidden">
+            <div className="bg-slate-800 text-white p-4 flex justify-between items-center shrink-0">
               <h3 className="font-bold text-sm flex items-center gap-2">
                 <Edit3 size={16} className="text-amber-400" />
                 {editForm.id
@@ -4516,7 +4515,7 @@ export default function CustomerReportPortal() {
 
             <form
               onSubmit={handleSaveByAdmin}
-              className="p-4 sm:p-6 space-y-5 max-h-[80vh] overflow-y-auto text-xs"
+              className="p-4 sm:p-6 space-y-5 min-h-0 flex-1 overflow-y-auto overscroll-contain text-xs"
             >
               {/* 1. ข้อมูลทั่วไป & เลือกรอบโปรโมชั่น */}
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
@@ -4603,12 +4602,24 @@ export default function CustomerReportPortal() {
                   <select
                     value={editForm.promotionId}
                     onChange={(e) =>
-                      setEditForm({
-                        ...editForm,
+                      setEditForm((current: any) => ({
+                        ...current,
                         promotionId: e.target.value,
                         promotionGiftGiven: {},
                         promotionGiftReceivedQuantities: {},
-                      })
+                        competitorPrices: {},
+                        compCellox: 0,
+                        compKleenex: 0,
+                        compPaseo: 0,
+                        products: (Array.isArray(current.products)
+                          ? current.products
+                          : []
+                        ).filter(
+                          (product: any) =>
+                            String(product.item_scope || "").toUpperCase() !==
+                            "COMPETITOR",
+                        ),
+                      }))
                     }
                     className="w-full border p-2 rounded-lg font-bold bg-amber-50 text-slate-800"
                   >
@@ -4802,7 +4813,7 @@ export default function CustomerReportPortal() {
                   </div>
                 </div>
 
-                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                <div className="space-y-2 pr-1">
                   {adminEditProducts.map((prod) => {
                     // Helper ดึงค่า
                     const getProdVal = (
@@ -5116,15 +5127,22 @@ export default function CustomerReportPortal() {
               <div className="p-3 bg-rose-50/50 rounded-xl border border-rose-100 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-rose-900 block">
-                    🏷️ ราคาขายสินค้าคู่แข่งหน้าร้าน (ครบทั้ง 15 รายการ)
+                    🏷️ ราคาขายสินค้าคู่แข่งหน้าร้านตามรอบโปรโมชั่น
                   </span>
                   <span className="text-[10px] bg-rose-100 text-rose-800 font-bold px-2 py-0.5 rounded-full">
-                    15 Items
+                    {selectedEditCompetitorItems.length} Items
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 max-h-56 overflow-y-auto pr-1">
-                  {COMPETITOR_ITEMS.map((comp) => {
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 pr-1">
+                  {selectedEditCompetitorItems.length === 0 && (
+                    <p className="col-span-full rounded-lg border border-rose-100 bg-white p-3 text-center text-slate-500">
+                      {editForm.promotionId
+                        ? "รอบโปรโมชั่นนี้ไม่มีรายการสินค้าคู่แข่ง"
+                        : "กรุณาเลือกรอบโปรโมชั่นเพื่อแสดงรายการสินค้า"}
+                    </p>
+                  )}
+                  {selectedEditCompetitorItems.map((comp) => {
                     const getCompVal = () => {
                       if (
                         editForm.competitorPrices &&
@@ -5132,32 +5150,50 @@ export default function CustomerReportPortal() {
                       ) {
                         return editForm.competitorPrices[comp.key];
                       }
-                      if (comp.key === "cellox_satin_4" && editForm.compCellox)
-                        return editForm.compCellox;
-                      if (
-                        comp.key === "kleenex_silky_4" &&
-                        editForm.compKleenex
-                      )
-                        return editForm.compKleenex;
-                      if (comp.key === "scott_safesoft_4" && editForm.compPaseo)
-                        return editForm.compPaseo;
-                      return editForm[comp.key] ?? "";
+                      const savedProduct = (editForm.products || []).find(
+                        (product: any) =>
+                          String(product.barcode || "").trim() === comp.key &&
+                          String(product.item_scope || "").toUpperCase() ===
+                            "COMPETITOR",
+                      );
+                      return savedProduct?.competitor_price ?? "";
                     };
 
                     const setCompVal = (val: any) => {
-                      let updated = { ...editForm };
-                      let compPrices = { ...(updated.competitorPrices || {}) };
-                      compPrices[comp.key] = val;
-                      updated.competitorPrices = compPrices;
+                      setEditForm((current: any) => {
+                        const products = Array.isArray(current.products)
+                          ? [...current.products]
+                          : [];
+                        const productIndex = products.findIndex(
+                          (product: any) =>
+                            String(product.barcode || "").trim() === comp.key &&
+                            String(product.item_scope || "").toUpperCase() ===
+                              "COMPETITOR",
+                        );
+                        const productData = {
+                          barcode: comp.key,
+                          descriptions: comp.label,
+                          item_scope: "COMPETITOR",
+                          competitor_price: val,
+                        };
+                        if (productIndex >= 0) {
+                          products[productIndex] = {
+                            ...products[productIndex],
+                            ...productData,
+                          };
+                        } else {
+                          products.push(productData);
+                        }
 
-                      if (comp.key === "cellox_satin_4")
-                        updated.compCellox = val;
-                      if (comp.key === "kleenex_silky_4")
-                        updated.compKleenex = val;
-                      if (comp.key === "scott_safesoft_4")
-                        updated.compPaseo = val;
-
-                      setEditForm(updated);
+                        return {
+                          ...current,
+                          competitorPrices: {
+                            ...(current.competitorPrices || {}),
+                            [comp.key]: val,
+                          },
+                          products,
+                        };
+                      });
                     };
 
                     return (

@@ -2873,6 +2873,9 @@ export async function adminSaveReportWithImagesAction(payload: any) {
               descriptions: product.descriptions || "",
               item_scope: product.item_scope || "OUR",
               price_our: Number(product.priceOur ?? product.price_our ?? 0),
+              competitor_price: Number(
+                product.competitorPrice ?? product.competitor_price ?? 0,
+              ),
               stock_before: Number(
                 product.stockBefore ?? product.stock_before ?? 0,
               ),
@@ -3115,9 +3118,7 @@ export async function getCustomerFullActivityReport() {
       supabase.from("store_targets").select("*"),
       supabase
         .from("promotions")
-        .select(
-          "id, campaign_title, start_date, end_date, is_active, staff_group, target_type, target_value, calculation_period, track_gift_inventory, gift_items, items:promotion_items(item_scope, credit_factor, products(barcode))",
-        ),
+        .select("*, items:promotion_items(*, products(barcode, descriptions))"),
     ];
 
     const [storesRes, targetsRes, promotionsRes] =
@@ -3436,7 +3437,7 @@ export async function getCustomerFullActivityReport() {
       };
     });
 
-    return { success: true, data: normalized };
+    return { success: true, data: normalized, promotions: promotionList };
   } catch (error: any) {
     console.error("Error fetching full customer activity report:", error);
     return {
