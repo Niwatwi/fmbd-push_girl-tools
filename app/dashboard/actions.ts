@@ -78,6 +78,43 @@ export async function getCustomerPortalAdminAccess() {
   return session?.role === "admin";
 }
 
+export async function getCustomerPortalAdminStoresByUserAction(userId: number) {
+  try {
+    await requireAdminSession();
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      throw new Error("ไม่พบข้อมูลพนักงานที่ต้องการดู");
+    }
+
+    const supabase = getServerDatabase();
+    const { data: user, error: userError } = await supabase
+      .from("user_profiles")
+      .select("username")
+      .eq("id", userId)
+      .maybeSingle();
+    if (userError) throw userError;
+
+    const username = String(user?.username || "").trim();
+    if (!username) return { success: true as const, stores: [] };
+
+    const { data, error } = await supabase
+      .from("pg_stores")
+      .select("store_code, store_name")
+      .eq("mer_code", username)
+      .eq("is_active", true)
+      .order("store_name", { ascending: true });
+    if (error) throw error;
+
+    return { success: true as const, stores: data || [] };
+  } catch (error: any) {
+    console.error("Fetch customer portal admin stores error:", error);
+    return {
+      success: false as const,
+      stores: [],
+      message: error.message || "โหลดร้านค้าที่ผูกกับพนักงานไม่สำเร็จ",
+    };
+  }
+}
+
 // 🇹🇭 Helper Function: แปลง Timestamp เป็นเวลาไทย (Asia/Bangkok UTC+7)
 export async function formatThaiDateTime(dateStr: string | null | undefined) {
   if (!dateStr) return "-";

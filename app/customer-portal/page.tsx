@@ -48,6 +48,7 @@ import {
 } from "recharts";
 import {
   getCustomerPortalAdminAccess,
+  getCustomerPortalAdminStoresByUserAction,
   getCustomerFullActivityReport,
   getPromotionGiftReceiptsAction,
   adminSaveReportWithImagesAction,
@@ -1129,6 +1130,68 @@ export default function CustomerReportPortal() {
     competitorPromo: "",
     remark: "",
   });
+  const [adminStoreOptions, setAdminStoreOptions] = useState<
+    Array<[string, string]>
+  >([]);
+  const [loadingAdminStores, setLoadingAdminStores] = useState(false);
+
+  useEffect(() => {
+    if (!isAdmin || !isEditModalOpen || !editForm.userId) {
+      setAdminStoreOptions([]);
+      setLoadingAdminStores(false);
+      return;
+    }
+
+    let isCurrent = true;
+    const selectedUserId = String(editForm.userId);
+    setAdminStoreOptions([]);
+    setLoadingAdminStores(true);
+
+    getCustomerPortalAdminStoresByUserAction(Number(selectedUserId))
+      .then((result) => {
+        if (!isCurrent) return;
+        if (!result.success) {
+          throw new Error(result.message);
+        }
+
+        const options: Array<[string, string]> = result.stores.map((store) => [
+          String(store.store_code),
+          String(store.store_name || store.store_code),
+        ]);
+        setAdminStoreOptions(options);
+        setEditForm((current: any) => {
+          if (String(current.userId) !== selectedUserId) return current;
+          const currentStoreCode = String(current.storeCode || "");
+          const storeIsAssigned = options.some(
+            ([code]) => code === currentStoreCode,
+          );
+          return {
+            ...current,
+            storeCode:
+              currentStoreCode && (storeIsAssigned || current.id)
+                ? currentStoreCode
+                : options[0]?.[0] || "",
+          };
+        });
+      })
+      .catch((error: any) => {
+        if (!isCurrent) return;
+        console.error("Customer portal admin stores load error:", error);
+        Swal.fire(
+          "โหลดร้านค้าไม่สำเร็จ",
+          error.message || "กรุณาลองใหม่อีกครั้ง",
+          "error",
+        );
+      })
+      .finally(() => {
+        if (isCurrent) setLoadingAdminStores(false);
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [editForm.userId, isAdmin, isEditModalOpen]);
+
   const selectedEditPromotion = promotions.find(
     (promotion) => String(promotion.id) === String(editForm.promotionId),
   );
@@ -2312,7 +2375,7 @@ export default function CustomerReportPortal() {
       id: null,
       reportDate: new Date().toISOString().split("T")[0],
       userId: allUserOptions[0]?.[0] || "",
-      storeCode: allStoreOptions[0]?.[0] || "",
+      storeCode: "",
       promotionId: promotions[0]?.id || "",
       promotionGiftGiven: {},
       promotionGiftReceivedQuantities: {},
@@ -4478,7 +4541,11 @@ export default function CustomerReportPortal() {
                   <select
                     value={editForm.userId}
                     onChange={(e) =>
-                      setEditForm({ ...editForm, userId: e.target.value })
+                      setEditForm({
+                        ...editForm,
+                        userId: e.target.value,
+                        storeCode: "",
+                      })
                     }
                     className="w-full border p-2 rounded-lg font-bold bg-white"
                     required
@@ -4502,9 +4569,27 @@ export default function CustomerReportPortal() {
                     }
                     className="w-full border p-2 rounded-lg font-bold bg-white"
                     required
+                    disabled={loadingAdminStores || !editForm.userId}
                   >
-                    <option value="">-- เลือกสาขา --</option>
-                    {allStoreOptions.map(([code, name]) => (
+                    <option value="">
+                      {loadingAdminStores
+                        ? "กำลังโหลดร้านค้า..."
+                        : adminStoreOptions.length
+                          ? "-- เลือกสาขา --"
+                          : "-- ไม่มีร้านค้าที่ผูกกับพนักงาน --"}
+                    </option>
+                    {editForm.storeCode &&
+                      !adminStoreOptions.some(
+                        ([code]) => code === String(editForm.storeCode),
+                      ) && (
+                        <option value={editForm.storeCode}>
+                          {allStoreOptions.find(
+                            ([code]) => code === String(editForm.storeCode),
+                          )?.[1] || editForm.storeCode}{" "}
+                          ({editForm.storeCode})
+                        </option>
+                      )}
+                    {adminStoreOptions.map(([code, name]) => (
                       <option key={code} value={code}>
                         {name} ({code})
                       </option>
