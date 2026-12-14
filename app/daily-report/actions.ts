@@ -454,6 +454,12 @@ export async function submitFullDailyActivityReportAction(
     }).format(new Date());
     let campaignItemsByBarcode = new Map<string, any>();
     let promotionCommissionRules: Record<string, unknown> | null = null;
+    let commissionPlanSnapshot: {
+      id: number;
+      name: string;
+      targetQty: number;
+      rules: Record<string, unknown>;
+    } | null = null;
     const { data: attendance, error: attendanceError } = await supabase
       .from("pg_attendance_logs")
       .select("id, check_in_at")
@@ -535,6 +541,35 @@ export async function submitFullDailyActivityReportAction(
       const userStaffGroup = String(
         userProfile?.company_tag || "",
       ).toUpperCase();
+      if (campaign.commission_plan_id) {
+        const { data: commissionPlan, error: commissionPlanError } =
+          await supabase
+            .from("commission_plans")
+            .select("id, name, staff_group, target_qty, commission_rules")
+            .eq("id", campaign.commission_plan_id)
+            .maybeSingle();
+        if (commissionPlanError) throw commissionPlanError;
+        if (!commissionPlan) {
+          throw new Error("ไม่พบแผนคอมมิชชั่นที่ผูกกับโปรโมชั่นนี้");
+        }
+        if (!matchesPromotionStaffGroup(commissionPlan, userStaffGroup)) {
+          throw new Error("แผนคอมมิชชั่นนี้ไม่ได้กำหนดให้กับกลุ่มพนักงานของคุณ");
+        }
+        const targetQty = Number(commissionPlan.target_qty);
+        if (
+          !Number.isFinite(targetQty) ||
+          targetQty <= 0 ||
+          !commissionPlan.commission_rules
+        ) {
+          throw new Error("แผนคอมมิชชั่นยังตั้ง Target หรือกติกาไม่ครบ");
+        }
+        commissionPlanSnapshot = {
+          id: Number(commissionPlan.id),
+          name: String(commissionPlan.name),
+          targetQty,
+          rules: commissionPlan.commission_rules,
+        };
+      }
       const staffMatches = matchesPromotionStaffGroup(
         campaign,
         userStaffGroup,
@@ -621,6 +656,10 @@ export async function submitFullDailyActivityReportAction(
       store_code: payload.storeCode,
       promotion_id: payload.promotionId ? String(payload.promotionId) : null,
       promotion_commission_rules: promotionCommissionRules,
+      commission_plan_id: commissionPlanSnapshot?.id ?? null,
+      commission_plan_name: commissionPlanSnapshot?.name ?? null,
+      commission_plan_target_qty: commissionPlanSnapshot?.targetQty ?? null,
+      commission_plan_commission_rules: commissionPlanSnapshot?.rules ?? null,
       report_date: reportDate,
       traffic_count: Number(payload.trafficCount || 0),
       approach_count: Number(payload.approachCount || 0),

@@ -129,6 +129,18 @@ export default function AdminHubPage() {
       hoverBorder: "hover:border-rose-400 hover:shadow-md",
     },
     {
+      title: "จัดการแผนคอมมิชชั่นรวม",
+      subtitle: "Monthly Commission Plans",
+      description:
+        "ตั้ง Target และขั้นคอมมิชชั่นรายเดือนต่อพนักงาน แล้วผูกหลายโปรโมชั่น/Account เข้ากับแผนเดียวกัน",
+      href: "/admin/commission-plans",
+      icon: Wallet,
+      badge: "คอมมิชชั่น BA",
+      badgeColor: "bg-emerald-50 text-emerald-700 border-emerald-200",
+      iconBg: "bg-emerald-700 text-white",
+      hoverBorder: "hover:border-emerald-400 hover:shadow-md",
+    },
+    {
       title: "เพิ่มสินค้าใน Master Products",
       subtitle: "Company & Competitor Product Catalog",
       description:

@@ -15,6 +15,14 @@ import {
   matchesPromotionTarget,
 } from "@/utils/target-scope";
 import { matchesPromotionStaffGroup } from "@/utils/promotion-matching";
+import {
+  aggregateCommissionPlanReports,
+  allocateCommissionByStore,
+} from "@/utils/commission-plan-pooling";
+import {
+  calculatePromotionCommission,
+  type CommissionResult,
+} from "@/utils/commission-calculation";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 function getServerDatabase() {
@@ -746,7 +754,8 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
         .from("pg_daily_activity_reports")
         .select("*, pg_daily_report_products (*)")
         .eq("user_id", userId)
-        .gte("report_date", firstDayOfMonth),
+        .gte("report_date", firstDayOfMonth)
+        .lte("report_date", yearMonthDay),
       supabase
         .from("pg_daily_activity_reports")
         .select("store_code, promotion_id, promotion_gift_given")
@@ -951,6 +960,137 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
         monthlyTotalPacks += getReportTotalSalesQty(r);
       });
     }
+    let monthlyCommission: {
+      targetQty: number;
+      creditedSales: number;
+      commissionAmount: number;
+      planCount: number;
+    } | null = null;
+    const reportPromotionIds = Array.from(
+      new Set(
+        (monthlyReports || [])
+          .map((report: any) => String(report.promotion_id || ""))
+          .filter(Boolean),
+      ),
+    );
+    const reportPromotionsResult = reportPromotionIds.length
+      ? await supabase
+          .from("promotions")
+          .select("id, commission_plan_id")
+          .in("id", reportPromotionIds)
+      : { data: [], error: null };
+    if (reportPromotionsResult.error) throw reportPromotionsResult.error;
+    const commissionPlanIdByPromotion = new Map(
+      (reportPromotionsResult.data || []).map((promotion: any) => [
+        String(promotion.id),
+        String(promotion.commission_plan_id || ""),
+      ]),
+    );
+    const commissionPlanIds = Array.from(
+      new Set(
+        (monthlyReports || [])
+          .map(
+            (report: any) =>
+              String(
+                report.commission_plan_id ||
+                  commissionPlanIdByPromotion.get(
+                    String(report.promotion_id || ""),
+                  ) ||
+                  "",
+              ),
+          )
+          .filter(Boolean),
+      ),
+    );
+    if (commissionPlanIds.length) {
+      const { data: commissionPlans, error: commissionPlansError } =
+        await supabase
+          .from("commission_plans")
+          .select("id, name, target_qty, commission_rules")
+          .in("id", commissionPlanIds);
+      if (commissionPlansError) throw commissionPlansError;
+      const commissionPlansById = new Map(
+        (commissionPlans || []).map((plan: any) => [
+          String(plan.id),
+          plan,
+        ]),
+      );
+      const planReports = (monthlyReports || []).flatMap((report: any) => {
+        const planId = String(
+          report.commission_plan_id ||
+            commissionPlanIdByPromotion.get(String(report.promotion_id || "")) ||
+            "",
+        );
+        if (!planId) return [];
+        const plan = commissionPlansById.get(planId);
+        const targetQty = Number(
+          report.commission_plan_target_qty ?? plan?.target_qty ?? 0,
+        );
+        const rules =
+          report.commission_plan_commission_rules ||
+          plan?.commission_rules ||
+          null;
+        if (!rules || !Number.isFinite(targetQty) || targetQty <= 0) {
+          throw new Error(
+            `แผนคอมมิชชั่น ${planId} ไม่มี Target หรือกติกาที่สมบูรณ์`,
+          );
+        }
+        const reportProducts = Array.isArray(
+          report.pg_daily_report_products,
+        )
+          ? report.pg_daily_report_products
+          : [];
+        const creditedSales = reportProducts.reduce(
+          (sum: number, product: any) => {
+            if (
+              String(product.item_scope || "OUR").toUpperCase() ===
+              "COMPETITOR"
+            ) {
+              return sum;
+            }
+            return (
+              sum +
+              Number(product.sales_qty || 0) *
+                Number(product.credit_factor ?? 1)
+            );
+          },
+          0,
+        );
+        const reportDate = String(report.report_date || "").split("T")[0];
+        return [
+          {
+            userId,
+            planId,
+            planName: plan?.name || report.commission_plan_name || "",
+            monthKey: reportDate.slice(0, 7),
+            creditedSales,
+            targetQty,
+            rules,
+            reportDate,
+            storeCode: String(report.store_code || "").trim(),
+          },
+        ];
+      });
+      const pooledPlanPerformance =
+        aggregateCommissionPlanReports(planReports);
+      if (pooledPlanPerformance.length) {
+        monthlyCommission = pooledPlanPerformance.reduce(
+          (summary, performance) => ({
+            targetQty: summary.targetQty + performance.targetQty,
+            creditedSales: summary.creditedSales + performance.creditedSales,
+            commissionAmount:
+              summary.commissionAmount +
+              calculatePromotionCommission(
+                performance.creditedSales,
+                performance.targetQty,
+                performance.rules,
+              ).incentiveAmount,
+            planCount: summary.planCount + 1,
+          }),
+          { targetQty: 0, creditedSales: 0, commissionAmount: 0, planCount: 0 },
+        );
+      }
+    }
 
     return {
       success: true,
@@ -971,6 +1111,7 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
       monthlyProgress: {
         total_packs: monthlyTotalPacks,
       },
+      monthlyCommission,
       giftPerformance,
     };
   } catch (error: any) {
@@ -1118,20 +1259,6 @@ export async function deleteStoreTargetAction(targetId: number | string) {
 }
 
 // 8. คำนวณ Commission ประจำรอบตามจำนวนวันทำงานจริง
-export interface CommissionResult {
-  totalSetsSold: number;
-  totalPacksSold: number;
-  baseSalary: number;
-  incentiveAmount: number;
-  totalEarning: number;
-  achievementPercent: number;
-  tierStatus: string;
-  nextTierDifference: number;
-}
-
-function roundCommissionAmount(amount: number): number {
-  return Math.round((amount + Number.EPSILON) * 1000) / 1000;
-}
 
 function prorateCommissionRules(rules: any, dayShare: number) {
   if (!rules) return rules;
@@ -1211,94 +1338,6 @@ export async function calculateBigCCommission(
     achievementPercent,
     tierStatus,
     nextTierDifference,
-  };
-}
-
-function calculatePromotionCommission(
-  creditedSales: number,
-  targetQty: number,
-  rules: any,
-): CommissionResult {
-  const achievementPercent =
-    targetQty > 0 ? (creditedSales / targetQty) * 100 : 0;
-  const tiers = Array.isArray(rules?.tiers) ? rules.tiers : [];
-  const eligibleTiers = tiers
-    .filter((tier: any) => {
-      const hasQuantityThreshold =
-        tier.min_credited_qty !== null &&
-        tier.min_credited_qty !== undefined &&
-        tier.min_credited_qty !== "";
-      const achieved = hasQuantityThreshold
-        ? creditedSales >= Number(tier.min_credited_qty)
-        : Number(tier.achievement_percent) <= achievementPercent;
-      return achieved && Number.isFinite(Number(tier.payout));
-    })
-    .sort(
-      (a: any, b: any) =>
-        Number(a.achievement_percent) - Number(b.achievement_percent),
-    );
-  const topTier = eligibleTiers[eligibleTiers.length - 1];
-  const step = rules?.step || {};
-  const hasQuantitySteps =
-    step.start_qty !== null &&
-    step.start_qty !== undefined &&
-    step.step_qty !== null &&
-    step.step_qty !== undefined;
-  const stepStart = Number(
-    hasQuantitySteps ? step.start_qty : step.start_percent || 0,
-  );
-  const stepSize = Number(
-    hasQuantitySteps ? step.step_qty : step.step_percent || 0,
-  );
-  const stepPayout = Number(step.payout || 0);
-  const extraSteps =
-    stepSize > 0 &&
-    (hasQuantitySteps ? creditedSales : achievementPercent) > stepStart
-      ? Math.floor(
-          ((hasQuantitySteps ? creditedSales : achievementPercent) -
-            stepStart) /
-            stepSize,
-        )
-      : 0;
-  const incentiveAmount = roundCommissionAmount(
-    Number(topTier?.payout || 0) + extraSteps * stepPayout,
-  );
-  const nextTierQuantities = tiers
-    .map((tier: any) => {
-      const hasQuantityThreshold =
-        tier.min_credited_qty !== null &&
-        tier.min_credited_qty !== undefined &&
-        tier.min_credited_qty !== "";
-      return hasQuantityThreshold
-        ? Number(tier.min_credited_qty)
-        : (targetQty * Number(tier.achievement_percent || 0)) / 100;
-    })
-    .filter((quantity: number) => quantity > creditedSales);
-  if (stepSize > 0) {
-    const nextBonusQuantity =
-      (creditedSales < stepStart
-        ? stepStart
-        : stepStart + (extraSteps + 1) * stepSize) || 0;
-    if (nextBonusQuantity > creditedSales) {
-      nextTierQuantities.push(nextBonusQuantity);
-    }
-  }
-  const tierStatus = topTier
-    ? `${achievementPercent.toFixed(1)}% · ${incentiveAmount.toLocaleString()}฿`
-    : `ยังไม่ถึงเกณฑ์ (${achievementPercent.toFixed(1)}%)`;
-
-  return {
-    totalSetsSold: creditedSales,
-    totalPacksSold: creditedSales,
-    baseSalary: 0,
-    incentiveAmount,
-    totalEarning: incentiveAmount,
-    achievementPercent: Number(achievementPercent.toFixed(2)),
-    tierStatus,
-    nextTierDifference:
-      nextTierQuantities.length > 0
-        ? Math.max(0, Math.min(...nextTierQuantities) - creditedSales)
-        : 0,
   };
 }
 
@@ -1620,6 +1659,28 @@ export async function getAdminSalarySummaryReportAction(params?: {
     }
     const commissionAttendanceLogs = commissionAttendanceRes.data || [];
 
+    let reportPromotionFilterIds: string[] | null = null;
+    if (params?.promotionId) {
+      const { data: selectedPromotion, error: selectedPromotionError } =
+        await supabase
+          .from("promotions")
+          .select("id, commission_plan_id")
+          .eq("id", params.promotionId)
+          .maybeSingle();
+      if (selectedPromotionError) throw selectedPromotionError;
+      if (selectedPromotion?.commission_plan_id) {
+        const { data: linkedPromotions, error: linkedPromotionsError } =
+          await supabase
+            .from("promotions")
+            .select("id")
+            .eq("commission_plan_id", selectedPromotion.commission_plan_id);
+        if (linkedPromotionsError) throw linkedPromotionsError;
+        reportPromotionFilterIds = (linkedPromotions || []).map((promo: any) =>
+          String(promo.id),
+        );
+      }
+    }
+
     const dailyReports: any[] = [];
     const pageSize = 1000;
     for (let offset = 0; ; offset += pageSize) {
@@ -1639,7 +1700,9 @@ export async function getAdminSalarySummaryReportAction(params?: {
         reportsQuery = reportsQuery.in("store_code", params.storeCodes);
       }
       if (params?.promotionId) {
-        reportsQuery = reportsQuery.eq("promotion_id", params.promotionId);
+        reportsQuery = reportPromotionFilterIds?.length
+          ? reportsQuery.in("promotion_id", reportPromotionFilterIds)
+          : reportsQuery.eq("promotion_id", params.promotionId);
       }
 
       const { data: batch, error: reportsError } = await reportsQuery;
@@ -1650,6 +1713,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
 
     const { data: promotionRows } = await supabase.from("promotions").select(`
       id,
+      commission_plan_id,
       staff_group,
       target_type,
       target_value,
@@ -1676,6 +1740,105 @@ export async function getAdminSalarySummaryReportAction(params?: {
         promotion,
       ]),
     );
+    const { data: commissionPlanRows, error: commissionPlansError } =
+      await supabase
+        .from("commission_plans")
+        .select("id, name, target_qty, commission_rules");
+    if (commissionPlansError) throw commissionPlansError;
+    const commissionPlansById = new Map(
+      (commissionPlanRows || []).map((plan: any) => [
+        String(plan.id),
+        plan,
+      ]),
+    );
+    let commissionPoolReports = dailyReports;
+    if (params?.storeCodes) {
+      commissionPoolReports = [];
+      for (let offset = 0; ; offset += pageSize) {
+        let poolQuery = supabase
+          .from("pg_daily_activity_reports")
+          .select("*, pg_daily_report_products (*)")
+          .order("id", { ascending: true })
+          .range(offset, offset + pageSize - 1);
+        if (commissionStartDate) {
+          poolQuery = poolQuery.gte("report_date", commissionStartDate);
+        }
+        if (commissionEndDate) {
+          poolQuery = poolQuery.lte("report_date", commissionEndDate);
+        }
+        if (params.promotionId) {
+          poolQuery = reportPromotionFilterIds?.length
+            ? poolQuery.in("promotion_id", reportPromotionFilterIds)
+            : poolQuery.eq("promotion_id", params.promotionId);
+        }
+        const { data: batch, error: poolError } = await poolQuery;
+        if (poolError) throw poolError;
+        commissionPoolReports.push(...(batch || []));
+        if (!batch || batch.length < pageSize) break;
+      }
+    }
+    const commissionPlanReportsByUser = new Map<number, any[]>();
+    for (const report of commissionPoolReports) {
+      const reportPromotion = report.promotion_id
+        ? promotionsById.get(String(report.promotion_id))
+        : null;
+      const commissionPlanId =
+        report.commission_plan_id ||
+        reportPromotion?.commission_plan_id ||
+        null;
+      if (!commissionPlanId) continue;
+
+      const planId = String(commissionPlanId);
+      const plan = commissionPlansById.get(planId);
+      const targetQty = Number(
+        report.commission_plan_target_qty ?? plan?.target_qty ?? 0,
+      );
+      const rules =
+        report.commission_plan_commission_rules ||
+        plan?.commission_rules ||
+        null;
+      if (!rules || !Number.isFinite(targetQty) || targetQty <= 0) {
+        throw new Error(
+          `แผนคอมมิชชั่น ${planId} ไม่มี Target หรือกติกาที่สมบูรณ์`,
+        );
+      }
+      const productRows = Array.isArray(report.pg_daily_report_products)
+        ? report.pg_daily_report_products
+        : [];
+      const creditedSales = productRows.reduce(
+        (sum: number, product: any) => {
+          if (
+            String(product.item_scope || "OUR").toUpperCase() === "COMPETITOR"
+          ) {
+            return sum;
+          }
+          const quantity = Number(product.sales_qty || 0);
+          const factor = Number(product.credit_factor ?? 1);
+          if (!Number.isFinite(quantity) || !Number.isFinite(factor)) {
+            throw new Error(
+              `ข้อมูลหน่วยนับสินค้าในรายงาน ${report.id} ไม่ถูกต้อง`,
+            );
+          }
+          return sum + quantity * factor;
+        },
+        0,
+      );
+      const userId = Number(report.user_id);
+      const reportDate = String(report.report_date || "").split("T")[0];
+      const rows = commissionPlanReportsByUser.get(userId) || [];
+      rows.push({
+        userId,
+        planId,
+        planName: plan?.name || report.commission_plan_name || "",
+        monthKey: reportDate.slice(0, 7),
+        creditedSales,
+        targetQty,
+        rules,
+        reportDate,
+        storeCode: String(report.store_code || "").trim(),
+      });
+      commissionPlanReportsByUser.set(userId, rows);
+    }
 
     const { data: storeTargetRows } = await supabase
       .from("store_targets")
@@ -1757,6 +1920,9 @@ export async function getAdminSalarySummaryReportAction(params?: {
           >(),
           monthlyCampaignDates: new Set<string>(),
           monthlyPromotionPerformance: new Map<string, any>(),
+          monthlyCommissionPlanReports:
+            commissionPlanReportsByUser.get(uId) || [],
+          monthlyCommissionPlanSelectedReports: [],
         });
       }
     });
@@ -1847,6 +2013,28 @@ export async function getAdminSalarySummaryReportAction(params?: {
               !candidatePromo.end_date
             ? candidatePromo
             : null;
+      const commissionPlanId =
+        rep.commission_plan_id || promotion?.commission_plan_id || null;
+      const commissionPlan = commissionPlanId
+        ? commissionPlansById.get(String(commissionPlanId))
+        : null;
+      const commissionPlanRules =
+        rep.commission_plan_commission_rules ||
+        commissionPlan?.commission_rules ||
+        null;
+      const commissionPlanTargetQty = Number(
+        rep.commission_plan_target_qty ?? commissionPlan?.target_qty ?? 0,
+      );
+      if (
+        commissionPlanId &&
+        (!commissionPlanRules ||
+          !Number.isFinite(commissionPlanTargetQty) ||
+          commissionPlanTargetQty <= 0)
+      ) {
+        throw new Error(
+          `แผนคอมมิชชั่น ${commissionPlanId} ไม่มี Target หรือกติกาที่สมบูรณ์`,
+        );
+      }
 
       const scopedTarget = findApplicableTarget(
         scopedTargetRows || [],
@@ -1866,8 +2054,9 @@ export async function getAdminSalarySummaryReportAction(params?: {
         (storeKey ? monthlyStoreTargetsByStore.get(storeKey) : null) ||
         null;
       const storeTarget = scopedTarget || legacyStoreTarget;
-      const rules =
-        promotion?.commission_rules || rep.promotion_commission_rules;
+      const rules = commissionPlanId
+        ? commissionPlanRules
+        : promotion?.commission_rules || rep.promotion_commission_rules;
       const promotionItems = Array.isArray(promotion?.items)
         ? promotion.items.filter(
             (item: any) =>
@@ -1889,16 +2078,20 @@ export async function getAdminSalarySummaryReportAction(params?: {
         0,
       );
       const calculationPeriod = String(
-        promotion?.calculation_period ||
-          storeTarget?.calculation_period ||
-          "DAILY",
+        commissionPlanId
+          ? "MONTHLY"
+          : promotion?.calculation_period ||
+              storeTarget?.calculation_period ||
+              "DAILY",
       ).toUpperCase();
       const staffGroup = String(promotion?.staff_group || "ALL").toUpperCase();
       const storeTargetPacks = storeTarget
         ? getStoreTargetPacks(storeTarget)
         : 0;
-      const targetBaseQty = scopedTarget
-        ? storeTargetPacks
+      const targetBaseQty = commissionPlanId
+        ? commissionPlanTargetQty
+        : scopedTarget
+          ? storeTargetPacks
         : staffGroup === "BA"
           ? promotionTargetQty || storeTargetPacks || snapshotTargetQty
           : storeTargetPacks || promotionTargetQty || snapshotTargetQty;
@@ -1923,9 +2116,14 @@ export async function getAdminSalarySummaryReportAction(params?: {
             }
             const barcode = String(product.barcode || "").trim();
             const snapshotFactor = Number(product.credit_factor);
-            const factor =
-              targetByBarcode.get(barcode) ??
-              (Number.isFinite(snapshotFactor) ? snapshotFactor : undefined);
+            const factor = commissionPlanId
+              ? Number.isFinite(snapshotFactor)
+                ? snapshotFactor
+                : targetByBarcode.get(barcode)
+              : (targetByBarcode.get(barcode) ??
+                (Number.isFinite(snapshotFactor)
+                  ? snapshotFactor
+                  : undefined));
             return factor === undefined
               ? sum
               : sum + Number(product.sales_qty || 0) * factor;
@@ -1943,6 +2141,21 @@ export async function getAdminSalarySummaryReportAction(params?: {
         }
         if (calculationPeriod === "MONTHLY") {
           const monthKey = dateKey.slice(0, 7);
+          if (commissionPlanId) {
+            userGroup.monthlyCampaignDates.add(dateKey);
+            userGroup.monthlyCommissionPlanSelectedReports.push({
+              userId: uId,
+              planId: commissionPlanId,
+              planName: commissionPlan?.name || rep.commission_plan_name || "",
+              monthKey,
+              creditedSales,
+              targetQty: targetBaseQty,
+              rules,
+              reportDate: dateKey,
+              storeCode: storeKey,
+            });
+            return;
+          }
           const effectivePromoId = String(
             promotion?.id ||
               rep.promotion_id ||
@@ -2045,6 +2258,59 @@ export async function getAdminSalarySummaryReportAction(params?: {
           ),
           ...performance,
         }));
+        const selectedPlanPerformanceByKey = new Map(
+          aggregateCommissionPlanReports(
+            item.monthlyCommissionPlanSelectedReports,
+          ).map((performance) => [
+            `${performance.commissionPlanId}:${performance.monthKey}`,
+            performance,
+          ]),
+        );
+        const pooledCommissionPlanResults = aggregateCommissionPlanReports(
+          item.monthlyCommissionPlanReports,
+        ).flatMap((performance) => {
+          const fullCommission = calculatePromotionCommission(
+            performance.creditedSales,
+            performance.targetQty,
+            performance.rules,
+          );
+          const selectedPerformance = selectedPlanPerformanceByKey.get(
+            `${performance.commissionPlanId}:${performance.monthKey}`,
+          );
+          let commissionAmount = fullCommission.incentiveAmount;
+          let creditedSales = performance.creditedSales;
+          let lastDateKey = performance.lastDateKey;
+          if (params?.storeCodes) {
+            if (!selectedPerformance) return [];
+            const storeAllocations = allocateCommissionByStore(
+              fullCommission.incentiveAmount,
+              performance.creditedSalesByStore,
+              performance.creditedSales,
+            );
+            commissionAmount = params.storeCodes.reduce(
+              (sum, storeCode) =>
+                sum + (storeAllocations.get(String(storeCode).trim()) || 0),
+              0,
+            );
+            creditedSales = selectedPerformance.creditedSales;
+            lastDateKey = selectedPerformance.lastDateKey;
+          }
+
+          return [
+            {
+              ...fullCommission,
+              ...performance,
+              creditedSales,
+              incentiveAmount: commissionAmount,
+              totalEarning: commissionAmount,
+              lastDateKey,
+              tierStatus: params?.storeCodes
+                ? `${performance.commissionPlanName || "แผนคอมมิชชั่น"} · ยอดรวมแผน ${fullCommission.incentiveAmount.toLocaleString()}฿ · จัดสรร ${commissionAmount.toLocaleString()}฿`
+                : `${performance.commissionPlanName || "แผนคอมมิชชั่น"} · ${fullCommission.tierStatus}`,
+            },
+          ];
+        });
+        monthlyCommissionResults.push(...pooledCommissionPlanResults);
         const totalCommission = [
           ...dailyCommissionResults,
           ...monthlyCommissionResults,

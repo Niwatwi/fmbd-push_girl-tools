@@ -106,8 +106,17 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
 
           setIsBigC(checkIsBigC);
 
-          if (res.storeTarget) {
-            setMonthlyTarget(Number(res.storeTarget.target_packs || 0));
+          const monthlyCommission = res.monthlyCommission;
+          if (monthlyCommission) {
+            setMonthlyTarget(Number(monthlyCommission.targetQty || 0));
+            setCurrentMonthlyProgress(
+              Number(monthlyCommission.creditedSales || 0),
+            );
+            setIncentiveBonus(
+              Number(monthlyCommission.commissionAmount || 0),
+            );
+          } else {
+            setMonthlyTarget(Number(res.storeTarget?.target_packs || 0));
           }
 
           // 1. ประมวลผลยอดขายวันนี้ (ถ้าไม่มีข้อมูลให้เป็น 0)
@@ -307,14 +316,15 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
           });
 
           // 2. ตั้งค่ายอดขายสะสมประจำเดือน
-          const monthlyTotalPacks = Number(
-            (res as any).monthlyProgress?.total_packs || 0,
-          );
-          setCurrentMonthlyProgress(monthlyTotalPacks);
+          if (!monthlyCommission) {
+            const monthlyTotalPacks = Number(
+              (res as any).monthlyProgress?.total_packs || 0,
+            );
+            setCurrentMonthlyProgress(monthlyTotalPacks);
 
-          // 3. คำนวณ Incentive
-          const comm = await calculateBigCCommission(dashboardPacks);
-          setIncentiveBonus(comm.incentiveAmount);
+            const comm = await calculateBigCCommission(dashboardPacks);
+            setIncentiveBonus(comm.incentiveAmount);
+          }
 
           setProductDetails(displayedProductDetails);
 

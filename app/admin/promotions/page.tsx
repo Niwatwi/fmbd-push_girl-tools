@@ -20,6 +20,10 @@ import {
   Product,
 } from "./actions";
 import { listManagedUsersAction } from "@/app/admin/users/actions";
+import {
+  CommissionPlan,
+  getCommissionPlansAction,
+} from "@/app/admin/commission-plans/actions";
 
 interface ExtendedPromotionItem extends PromotionItem {
   company?: string;
@@ -82,6 +86,7 @@ export default function PromotionsAdminPage() {
   const [staffGroup, setStaffGroup] = useState<"ALL" | "PG" | "BA">("ALL");
   const [commissionRules, setCommissionRules] =
     useState<PromotionCommissionRules>(DEFAULT_COMMISSION_RULES);
+  const [commissionPlanId, setCommissionPlanId] = useState("");
   const [isActive, setIsActive] = useState(true);
   const [items, setItems] = useState<ExtendedPromotionItem[]>([]);
   const [barcodeQueries, setBarcodeQueries] = useState<Record<number, string>>(
@@ -92,6 +97,7 @@ export default function PromotionsAdminPage() {
   const [stores, setStores] = useState<StoreItem[]>([]);
   const [companies, setCompanies] = useState<string[]>([]);
   const [employees, setEmployees] = useState<PromotionEmployee[]>([]);
+  const [commissionPlans, setCommissionPlans] = useState<CommissionPlan[]>([]);
 
   // Cascading Options Per Item Row Index
   const [rowCategories, setRowCategories] = useState<{
@@ -107,11 +113,13 @@ export default function PromotionsAdminPage() {
   }, []);
 
   const fetchMasterData = async () => {
-    const [storeRes, companyRes, employeesRes] = await Promise.all([
-      getStoresAction(),
-      getCompaniesAction(),
-      listManagedUsersAction(),
-    ]);
+    const [storeRes, companyRes, employeesRes, commissionPlansRes] =
+      await Promise.all([
+        getStoresAction(),
+        getCompaniesAction(),
+        listManagedUsersAction(),
+        getCommissionPlansAction(),
+      ]);
     if (storeRes.success && storeRes.stores) {
       setStores(storeRes.stores);
     }
@@ -128,6 +136,11 @@ export default function PromotionsAdminPage() {
           );
         }),
       );
+    }
+    if (commissionPlansRes.success) {
+      setCommissionPlans(commissionPlansRes.plans);
+    } else {
+      Swal.fire("โหลดแผนคอมมิชชั่นไม่สำเร็จ", commissionPlansRes.message, "error");
     }
   };
 
@@ -270,6 +283,7 @@ export default function PromotionsAdminPage() {
     setGiftItems(promo.gift_items || []);
     setCalculationPeriod(promo.calculation_period || "DAILY");
     setCommissionRules(promo.commission_rules || DEFAULT_COMMISSION_RULES);
+    setCommissionPlanId(String(promo.commission_plan_id || ""));
     setIsActive(promo.is_active);
 
     setItems(
@@ -330,6 +344,7 @@ export default function PromotionsAdminPage() {
     setGiftItems(promo.gift_items || []);
     setCalculationPeriod(promo.calculation_period || "DAILY");
     setCommissionRules(promo.commission_rules || DEFAULT_COMMISSION_RULES);
+    setCommissionPlanId(String(promo.commission_plan_id || ""));
     setIsActive(true);
 
     setItems(
@@ -365,6 +380,7 @@ export default function PromotionsAdminPage() {
     setGiftItems([]);
     setCalculationPeriod("DAILY");
     setCommissionRules(DEFAULT_COMMISSION_RULES);
+    setCommissionPlanId("");
     setIsActive(true);
     setItems([]);
     setBarcodeQueries({});
@@ -529,6 +545,7 @@ export default function PromotionsAdminPage() {
       gift_items: giftItems.filter((gift) => gift.name.trim()),
       calculation_period: calculationPeriod,
       commission_rules: commissionRules,
+      commission_plan_id: commissionPlanId ? Number(commissionPlanId) : null,
       items: items.map((i) => ({
         product_code: String(i.product_code || ""),
         price: String(i.price),
@@ -590,6 +607,12 @@ export default function PromotionsAdminPage() {
 
           <div className="flex items-center gap-2">
             <Link
+              href="/admin/commission-plans"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs rounded-xl border border-amber-200 transition cursor-pointer"
+            >
+              <Target size={16} /> แผนคอมมิชชั่นรวม
+            </Link>
+            <Link
               href="/admin/promotion-briefs"
               className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs rounded-xl border border-emerald-200 transition cursor-pointer"
             >
@@ -623,6 +646,16 @@ export default function PromotionsAdminPage() {
               onChange={(event) => {
                 const next = event.target.value as "ALL" | "PG" | "BA";
                 setStaffGroup(next);
+                const selectedPlan = commissionPlans.find(
+                  (plan) => String(plan.id) === commissionPlanId,
+                );
+                if (
+                  selectedPlan &&
+                  selectedPlan.staff_group !== "ALL" &&
+                  selectedPlan.staff_group !== next
+                ) {
+                  setCommissionPlanId("");
+                }
                 setTargetValue("");
                 setSelectedStoreName("");
                 if (next === "PG") {
@@ -904,6 +937,51 @@ export default function PromotionsAdminPage() {
           </section>
         )}
 
+        <section className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-black text-amber-950">
+                แผนคอมมิชชั่นรายเดือน (ไม่บังคับ)
+              </h3>
+              <p className="mt-1 text-[10px] leading-4 text-amber-900">
+                ผูกโปรโมชั่นหลาย Account เข้ากับแผนเดียวกัน
+                เพื่อรวมยอดต่อพนักงานและนับ Target เพียงครั้งเดียวต่อเดือน
+              </p>
+            </div>
+            <Link
+              href="/admin/commission-plans"
+              className="text-[10px] font-bold text-amber-900 underline"
+            >
+              จัดการแผน
+            </Link>
+          </div>
+          <select
+            value={commissionPlanId}
+            onChange={(event) => setCommissionPlanId(event.target.value)}
+            className="w-full rounded-lg border border-amber-300 bg-white p-2 text-xs font-bold"
+          >
+            <option value="">ไม่ใช้แผนรวม (ใช้กติกาคอมมิชชั่นของโปรโมชั่น)</option>
+            {commissionPlans.map((plan) => (
+              <option
+                key={plan.id}
+                value={plan.id}
+                disabled={
+                  plan.staff_group !== "ALL" && plan.staff_group !== staffGroup
+                }
+              >
+                {plan.name} · {plan.staff_group} · Target{" "}
+                {Number(plan.target_qty).toLocaleString()}/เดือน
+              </option>
+            ))}
+          </select>
+          {commissionPlanId && (
+            <p className="text-[10px] font-bold text-amber-900">
+              รายงานของโปรโมชั่นนี้จะรวมกับโปรโมชั่นอื่นที่เลือกแผนเดียวกัน
+              และใช้ Target/เรทจากแผน
+            </p>
+          )}
+        </section>
+
         <section className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-3">
           <div>
             <h3 className="text-xs font-black text-emerald-900">
@@ -911,7 +989,7 @@ export default function PromotionsAdminPage() {
             </h3>
             <p className="mt-1 text-[10px] text-slate-600">
               รายเดือนรวมยอดและ Target ตลอดเดือนปฏิทิน
-              ก่อนคำนวณคอมมิชชั่น
+              ของโปรโมชั่นนี้ก่อนคำนวณกติกาโปรโมชั่น
             </p>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -939,11 +1017,10 @@ export default function PromotionsAdminPage() {
           </p>
           <div>
             <h4 className="text-xs font-black text-emerald-900">
-              เรทคอมมิชชั่นตามหน่วยนับและ % Achievement
+              เรทคอมมิชชั่นเฉพาะโปรโมชั่นนี้
             </h4>
             <p className="mt-1 text-[10px] text-slate-600">
-              เมื่อกำหนดจำนวนขั้นต่ำ ระบบใช้จำนวนหน่วยนับเป็นเกณฑ์จ่าย;
-              หากไม่กำหนดจะใช้ % Achievement เทียบ Target รวมของสินค้า OUR
+              ใช้เมื่อไม่ได้ผูกแผนคอมมิชชั่นรายเดือนด้านบน
             </p>
           </div>
           <div className="space-y-2">

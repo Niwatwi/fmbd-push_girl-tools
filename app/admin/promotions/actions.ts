@@ -72,6 +72,7 @@ export interface PromotionItem {
 
 export interface PromotionConfig {
   id: number | string;
+  commission_plan_id?: number | string | null;
   target_type: "ACCOUNT" | "COMPANY_TAG" | "STORE_CODE" | "EMPLOYEE" | "ALL";
   target_value: string;
   campaign_title: string;
@@ -95,6 +96,7 @@ export interface PromotionGiftItem {
 
 export interface SavePromotionPayload {
   id?: number;
+  commission_plan_id?: number | null;
   target_type: "ACCOUNT" | "COMPANY_TAG" | "STORE_CODE" | "EMPLOYEE" | "ALL";
   target_value: string;
   campaign_title: string;
@@ -506,6 +508,47 @@ export async function savePromotionAction(payload: SavePromotionPayload) {
   }
   if (targetType !== "ALL" && !targetValue) {
     return { success: false, message: "กรุณาเลือกขอบเขตโปรโมชั่นให้ครบถ้วน" };
+  }
+  if (payload.commission_plan_id) {
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!serviceKey) {
+      return {
+        success: false,
+        message: "ระบบยังไม่ได้ตั้งค่าฐานข้อมูลฝั่งเซิร์ฟเวอร์",
+      };
+    }
+    const adminDatabase = createSupabaseClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      serviceKey,
+      { auth: { autoRefreshToken: false, persistSession: false } },
+    );
+    const { data: commissionPlan, error: commissionPlanError } =
+      await adminDatabase
+        .from("commission_plans")
+        .select("id, staff_group")
+        .eq("id", payload.commission_plan_id)
+        .maybeSingle();
+    if (commissionPlanError) {
+      return { success: false, message: commissionPlanError.message };
+    }
+    if (!commissionPlan) {
+      return { success: false, message: "ไม่พบแผนคอมมิชชั่นที่เลือก" };
+    }
+    const planStaffGroup = String(commissionPlan.staff_group || "ALL")
+      .trim()
+      .toUpperCase();
+    const promotionStaffGroup = String(payload.staff_group || "ALL")
+      .trim()
+      .toUpperCase();
+    if (
+      planStaffGroup !== "ALL" &&
+      promotionStaffGroup !== planStaffGroup
+    ) {
+      return {
+        success: false,
+        message: "กลุ่มพนักงานของโปรโมชั่นไม่ตรงกับแผนคอมมิชชั่น",
+      };
+    }
   }
   if (targetType === "STORE_CODE") {
     const { data: store, error } = await supabase
