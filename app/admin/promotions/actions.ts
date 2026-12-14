@@ -7,9 +7,7 @@ import {
   requireAdminSession,
   requireUserOrAdminSession,
 } from "@/utils/auth";
-import {
-  matchesPromotionStaffGroup,
-} from "@/utils/promotion-matching";
+import { matchesPromotionStaffGroup } from "@/utils/promotion-matching";
 import {
   findApplicableTarget,
   matchesPromotionTarget,
@@ -363,8 +361,7 @@ export async function getPromotionByStoreAction(
           promotion.id,
         );
         return (
-          target &&
-          String(target.promotion_id || "") === String(promotion.id)
+          target && String(target.promotion_id || "") === String(promotion.id)
         );
       })
       .map((promotion) => String(promotion.id)),
@@ -499,6 +496,17 @@ export async function getCurrentUserPromotionBriefAction() {
 export async function savePromotionAction(payload: SavePromotionPayload) {
   await requireAdminSession();
   const supabase = await createClient();
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!serviceKey || !supabaseUrl) {
+    return {
+      success: false,
+      message: "ระบบยังไม่ได้ตั้งค่าฐานข้อมูลฝั่งเซิร์ฟเวอร์",
+    };
+  }
+  const adminDatabase = createSupabaseClient(supabaseUrl, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
   const targetType =
     payload.target_type === "COMPANY_TAG" ? "ACCOUNT" : payload.target_type;
   const targetValue = String(payload.target_value || "").trim();
@@ -510,18 +518,6 @@ export async function savePromotionAction(payload: SavePromotionPayload) {
     return { success: false, message: "กรุณาเลือกขอบเขตโปรโมชั่นให้ครบถ้วน" };
   }
   if (payload.commission_plan_id) {
-    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    if (!serviceKey) {
-      return {
-        success: false,
-        message: "ระบบยังไม่ได้ตั้งค่าฐานข้อมูลฝั่งเซิร์ฟเวอร์",
-      };
-    }
-    const adminDatabase = createSupabaseClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      serviceKey,
-      { auth: { autoRefreshToken: false, persistSession: false } },
-    );
     const { data: commissionPlan, error: commissionPlanError } =
       await adminDatabase
         .from("commission_plans")
@@ -540,10 +536,7 @@ export async function savePromotionAction(payload: SavePromotionPayload) {
     const promotionStaffGroup = String(payload.staff_group || "ALL")
       .trim()
       .toUpperCase();
-    if (
-      planStaffGroup !== "ALL" &&
-      promotionStaffGroup !== planStaffGroup
-    ) {
+    if (planStaffGroup !== "ALL" && promotionStaffGroup !== planStaffGroup) {
       return {
         success: false,
         message: "กลุ่มพนักงานของโปรโมชั่นไม่ตรงกับแผนคอมมิชชั่น",
@@ -586,7 +579,7 @@ export async function savePromotionAction(payload: SavePromotionPayload) {
       return { success: false, message: "ไม่พบ Account ที่เปิดใช้งาน" };
     }
   } else if (targetType === "EMPLOYEE") {
-    const { data: employee, error } = await supabase
+    const { data: employee, error } = await adminDatabase
       .from("user_profiles")
       .select("id, company_tag, is_active")
       .eq("id", targetValue)
