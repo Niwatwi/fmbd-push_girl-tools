@@ -10,6 +10,7 @@ import {
   getCommissionPlansAction,
   saveCommissionPlanAction,
 } from "./actions";
+import CampaignRevisionHistoryButton from "@/app/admin/components/CampaignRevisionHistoryButton";
 
 const DEFAULT_RULES: CommissionPlanRules = {
   mode: "TARGET_PERCENT",
@@ -152,6 +153,12 @@ export default function CommissionPlansAdminPage() {
               หรือสาขาที่ดูแล โปรโมชั่นแต่ละ Account จะเชื่อมแผนเดียวกันได้
               และใช้หน่วยนับ/credit factor ให้ตรงกันในแต่ละสินค้า
             </p>
+            {editingId && (
+              <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs font-bold text-amber-900">
+                การแก้แผนจะมีผลย้อนหลังกับรายงานของรอบเดือนที่ผูกแผนนี้
+                และบันทึกค่าเดิมไว้ในประวัติ
+              </p>
+            )}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3">
@@ -424,13 +431,19 @@ export default function CommissionPlansAdminPage() {
                       {plan.commission_rules.tiers.length} ขั้น
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => editPlan(plan)}
-                    className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50"
-                  >
-                    แก้ไขแผน
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <CampaignRevisionHistoryButton
+                      entityType="COMMISSION_PLAN"
+                      entityId={plan.id}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => editPlan(plan)}
+                      className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50"
+                    >
+                      แก้ไขแผน
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

@@ -23,6 +23,10 @@ import {
   calculatePromotionCommission,
   type CommissionResult,
 } from "@/utils/commission-calculation";
+import {
+  getCurrentPromotionCreditFactor,
+  resolveCommissionPlanSettings,
+} from "@/utils/commission-plan-current-settings";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 function getServerDatabase() {
@@ -479,7 +483,8 @@ export async function saveStoreTargetAction(payload: {
     price: number;
   }>;
 }) {
-  const supabase = await getAdminClientInstance();
+  const actor = await requireAdminSession();
+  const supabase = getServerDatabase();
   try {
     const scopeType = normalizeTargetScopeType(
       payload.scope_type || "STORE_CODE",
@@ -636,16 +641,24 @@ export async function saveStoreTargetAction(payload: {
       updated_at: new Date().toISOString(),
     };
 
-    const query = payload.id
-      ? supabase
-          .from("performance_targets")
-          .update(targetData)
-          .eq("id", payload.id)
-      : supabase.from("performance_targets").upsert(targetData, {
-          onConflict: "scope_type,scope_value,promotion_id,calculation_period",
-        });
-    const { data, error } = await query.select().single();
+    const targetId = payload.id == null ? null : Number(payload.id);
+    if (
+      targetId !== null &&
+      (!Number.isSafeInteger(targetId) || targetId <= 0)
+    ) {
+      throw new Error("รหัส Target ไม่ถูกต้อง");
+    }
+    const { data, error } = await supabase.rpc(
+      "save_performance_target_with_revision",
+      {
+        p_target_id: targetId,
+        p_target: targetData,
+        p_actor_user_id: actor.id,
+        p_actor_name: actor.username,
+      },
+    );
     if (error) throw error;
+    if (!data) throw new Error("บันทึกเป้าหมายไม่สำเร็จ");
     return { success: true, data };
   } catch (error: any) {
     console.error("Save store target error:", error);
@@ -976,29 +989,30 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
     const reportPromotionsResult = reportPromotionIds.length
       ? await supabase
           .from("promotions")
-          .select("id, commission_plan_id")
+          .select(
+            "id, commission_plan_id, items:promotion_items(item_scope, credit_factor, products(barcode))",
+          )
           .in("id", reportPromotionIds)
       : { data: [], error: null };
     if (reportPromotionsResult.error) throw reportPromotionsResult.error;
-    const commissionPlanIdByPromotion = new Map(
+    const reportPromotionsById = new Map(
       (reportPromotionsResult.data || []).map((promotion: any) => [
         String(promotion.id),
-        String(promotion.commission_plan_id || ""),
+        promotion,
       ]),
     );
     const commissionPlanIds = Array.from(
       new Set(
         (monthlyReports || [])
-          .map(
-            (report: any) =>
-              String(
-                report.commission_plan_id ||
-                  commissionPlanIdByPromotion.get(
-                    String(report.promotion_id || ""),
-                  ) ||
-                  "",
-              ),
-          )
+          .map((report: any) => {
+            const promotion = report.promotion_id
+              ? reportPromotionsById.get(String(report.promotion_id))
+              : null;
+            return String(
+              resolveCommissionPlanSettings(report, promotion, null).planId ||
+                "",
+            );
+          })
           .filter(Boolean),
       ),
     );
@@ -1016,20 +1030,21 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
         ]),
       );
       const planReports = (monthlyReports || []).flatMap((report: any) => {
+        const promotion = report.promotion_id
+          ? reportPromotionsById.get(String(report.promotion_id))
+          : null;
         const planId = String(
-          report.commission_plan_id ||
-            commissionPlanIdByPromotion.get(String(report.promotion_id || "")) ||
-            "",
+          resolveCommissionPlanSettings(report, promotion, null).planId || "",
         );
         if (!planId) return [];
         const plan = commissionPlansById.get(planId);
-        const targetQty = Number(
-          report.commission_plan_target_qty ?? plan?.target_qty ?? 0,
+        const currentSettings = resolveCommissionPlanSettings(
+          report,
+          promotion,
+          plan,
         );
-        const rules =
-          report.commission_plan_commission_rules ||
-          plan?.commission_rules ||
-          null;
+        const targetQty = currentSettings.targetQty;
+        const rules = currentSettings.rules;
         if (!rules || !Number.isFinite(targetQty) || targetQty <= 0) {
           throw new Error(
             `แผนคอมมิชชั่น ${planId} ไม่มี Target หรือกติกาที่สมบูรณ์`,
@@ -1051,7 +1066,7 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
             return (
               sum +
               Number(product.sales_qty || 0) *
-                Number(product.credit_factor ?? 1)
+                getCurrentPromotionCreditFactor(product, promotion)
             );
           },
           0,
@@ -1061,7 +1076,7 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
           {
             userId,
             planId,
-            planName: plan?.name || report.commission_plan_name || "",
+            planName: currentSettings.name,
             monthKey: reportDate.slice(0, 7),
             creditedSales,
             targetQty,
@@ -1782,21 +1797,22 @@ export async function getAdminSalarySummaryReportAction(params?: {
       const reportPromotion = report.promotion_id
         ? promotionsById.get(String(report.promotion_id))
         : null;
-      const commissionPlanId =
-        report.commission_plan_id ||
-        reportPromotion?.commission_plan_id ||
-        null;
+      const commissionPlanId = resolveCommissionPlanSettings(
+        report,
+        reportPromotion,
+        null,
+      ).planId;
       if (!commissionPlanId) continue;
 
       const planId = String(commissionPlanId);
       const plan = commissionPlansById.get(planId);
-      const targetQty = Number(
-        report.commission_plan_target_qty ?? plan?.target_qty ?? 0,
+      const currentSettings = resolveCommissionPlanSettings(
+        report,
+        reportPromotion,
+        plan,
       );
-      const rules =
-        report.commission_plan_commission_rules ||
-        plan?.commission_rules ||
-        null;
+      const targetQty = currentSettings.targetQty;
+      const rules = currentSettings.rules;
       if (!rules || !Number.isFinite(targetQty) || targetQty <= 0) {
         throw new Error(
           `แผนคอมมิชชั่น ${planId} ไม่มี Target หรือกติกาที่สมบูรณ์`,
@@ -1813,7 +1829,10 @@ export async function getAdminSalarySummaryReportAction(params?: {
             return sum;
           }
           const quantity = Number(product.sales_qty || 0);
-          const factor = Number(product.credit_factor ?? 1);
+          const factor = getCurrentPromotionCreditFactor(
+            product,
+            reportPromotion,
+          );
           if (!Number.isFinite(quantity) || !Number.isFinite(factor)) {
             throw new Error(
               `ข้อมูลหน่วยนับสินค้าในรายงาน ${report.id} ไม่ถูกต้อง`,
@@ -1829,7 +1848,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
       rows.push({
         userId,
         planId,
-        planName: plan?.name || report.commission_plan_name || "",
+        planName: currentSettings.name,
         monthKey: reportDate.slice(0, 7),
         creditedSales,
         targetQty,
@@ -2006,25 +2025,29 @@ export async function getAdminSalarySummaryReportAction(params?: {
           ? promotionsById.get(String(linkedStoreTarget.promotion_id))
           : null);
       const promotion =
-        candidatePromo && isDateWithinPromotionRange(dateKey, candidatePromo)
+        reportPromotion ||
+        (candidatePromo && isDateWithinPromotionRange(dateKey, candidatePromo)
           ? candidatePromo
           : candidatePromo &&
               !candidatePromo.start_date &&
               !candidatePromo.end_date
             ? candidatePromo
-            : null;
-      const commissionPlanId =
-        rep.commission_plan_id || promotion?.commission_plan_id || null;
+            : null);
+      const commissionPlanId = resolveCommissionPlanSettings(
+        rep,
+        promotion,
+        null,
+      ).planId;
       const commissionPlan = commissionPlanId
         ? commissionPlansById.get(String(commissionPlanId))
         : null;
-      const commissionPlanRules =
-        rep.commission_plan_commission_rules ||
-        commissionPlan?.commission_rules ||
-        null;
-      const commissionPlanTargetQty = Number(
-        rep.commission_plan_target_qty ?? commissionPlan?.target_qty ?? 0,
+      const currentCommissionSettings = resolveCommissionPlanSettings(
+        rep,
+        promotion,
+        commissionPlan,
       );
+      const commissionPlanRules = currentCommissionSettings.rules;
+      const commissionPlanTargetQty = currentCommissionSettings.targetQty;
       if (
         commissionPlanId &&
         (!commissionPlanRules ||
@@ -2098,15 +2121,6 @@ export async function getAdminSalarySummaryReportAction(params?: {
       const targetQty = targetBaseQty;
 
       if (rules && targetQty > 0 && reportProducts.length > 0) {
-        const targetByBarcode = new Map<string, number>();
-        promotionItems.forEach((item: any) => {
-          const barcode = String(
-            item.products?.barcode || item.barcode || "",
-          ).trim();
-          if (barcode) {
-            targetByBarcode.set(barcode, Number(item.credit_factor ?? 1));
-          }
-        });
         const creditedSales = reportProducts.reduce(
           (sum: number, product: any) => {
             if (
@@ -2115,18 +2129,11 @@ export async function getAdminSalarySummaryReportAction(params?: {
               return sum;
             }
             const barcode = String(product.barcode || "").trim();
-            const snapshotFactor = Number(product.credit_factor);
-            const factor = commissionPlanId
-              ? Number.isFinite(snapshotFactor)
-                ? snapshotFactor
-                : targetByBarcode.get(barcode)
-              : (targetByBarcode.get(barcode) ??
-                (Number.isFinite(snapshotFactor)
-                  ? snapshotFactor
-                  : undefined));
-            return factor === undefined
-              ? sum
-              : sum + Number(product.sales_qty || 0) * factor;
+            const factor = getCurrentPromotionCreditFactor(
+              product,
+              promotion,
+            );
+            return sum + Number(product.sales_qty || 0) * factor;
           },
           0,
         );
@@ -3833,28 +3840,15 @@ export async function getCustomerFullActivityReport() {
           linkedPromotionId != null && String(promo.id) === linkedPromotionId,
       );
       const matchedPromotion =
-        (withinPromotionDates(reportPromotion) ? reportPromotion : null) ||
+        reportPromotion ||
         (withinPromotionDates(linkedPromotion) ? linkedPromotion : null);
       const resolvedPromotionId =
         matchedPromotion?.id ?? row.promotion_id ?? null;
-      const campaignFactorByBarcode = new Map<string, number>();
-      for (const item of matchedPromotion?.items || []) {
-        if (String(item.item_scope || "OUR").toUpperCase() === "COMPETITOR") {
-          continue;
-        }
-        const barcode = String(
-          item.products?.barcode || item.barcode || "",
-        ).trim();
-        if (barcode) {
-          campaignFactorByBarcode.set(barcode, Number(item.credit_factor ?? 1));
-        }
-      }
       const productsWithTargetCredit = productRows.map((product: any) => {
-        const barcode = String(product?.barcode || "").trim();
-        const snapshotFactor = Number(product?.credit_factor ?? 1);
-        const factor =
-          campaignFactorByBarcode.get(barcode) ??
-          (Number.isFinite(snapshotFactor) ? snapshotFactor : 1);
+        const factor = getCurrentPromotionCreditFactor(
+          product,
+          matchedPromotion,
+        );
         const quantity = Number(product?.sales_qty ?? product?.salesQty ?? 0);
         return {
           ...product,

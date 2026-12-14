@@ -24,6 +24,7 @@ import {
   CommissionPlan,
   getCommissionPlansAction,
 } from "@/app/admin/commission-plans/actions";
+import CampaignRevisionHistoryButton from "@/app/admin/components/CampaignRevisionHistoryButton";
 
 interface ExtendedPromotionItem extends PromotionItem {
   company?: string;
@@ -636,6 +637,12 @@ export default function PromotionsAdminPage() {
         <h2 className="text-base font-bold text-slate-700">
           {editingId ? "แก้ไขโปรโมชัน" : "สร้างโปรโมชันใหม่"}
         </h2>
+        {editingId && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs font-bold text-amber-900">
+            การแก้โปรโมชันและรายการสินค้าจะมีผลย้อนหลังกับรายงานที่ผูกแคมเปญนี้
+            และบันทึกค่าเดิมไว้ในประวัติ
+          </p>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
           <div>
@@ -1470,6 +1477,10 @@ export default function PromotionsAdminPage() {
                     </td>
                     <td className="p-3 text-right">
                       <div className="inline-flex items-center justify-end gap-2">
+                        <CampaignRevisionHistoryButton
+                          entityType="PROMOTION"
+                          entityId={promo.id}
+                        />
                         <button
                           type="button"
                           onClick={() => handleEdit(promo)}

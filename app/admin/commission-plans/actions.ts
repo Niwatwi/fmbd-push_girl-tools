@@ -108,7 +108,7 @@ export async function getCommissionPlansAction() {
 export async function saveCommissionPlanAction(
   payload: SaveCommissionPlanPayload,
 ) {
-  await requireAdminSession();
+  const actor = await requireAdminSession();
   const validationError = validateCommissionPlan(payload);
   if (validationError) return { success: false, message: validationError };
 
@@ -121,25 +121,46 @@ export async function saveCommissionPlanAction(
     updated_at: new Date().toISOString(),
   };
 
-  const result = payload.id
-    ? await supabase
-        .from("commission_plans")
-        .update(planData)
-        .eq("id", payload.id)
-        .select("*")
-        .maybeSingle()
-    : await supabase
-        .from("commission_plans")
-        .insert(planData)
-        .select("*")
-        .single();
+  if (payload.id) {
+    const { error } = await supabase.rpc(
+      "update_commission_plan_with_revision",
+      {
+        p_plan_id: payload.id,
+        p_plan: planData,
+        p_actor_user_id: actor.id,
+        p_actor_name: actor.username,
+      },
+    );
+    if (error) {
+      console.error("Save commission plan error:", error.message);
+      return { success: false, message: error.message };
+    }
+
+    const { data, error: fetchError } = await supabase
+      .from("commission_plans")
+      .select("*")
+      .eq("id", payload.id)
+      .single();
+    if (fetchError) {
+      console.error("Fetch updated commission plan error:", fetchError.message);
+      return { success: false, message: fetchError.message };
+    }
+    return { success: true, plan: data as CommissionPlan };
+  }
+
+  const result = await supabase
+    .from("commission_plans")
+    .insert(planData)
+    .select("*")
+    .single();
 
   if (result.error) {
     console.error("Save commission plan error:", result.error.message);
     return { success: false, message: result.error.message };
   }
   if (!result.data) {
-    return { success: false, message: "ไม่พบแผนคอมมิชชั่นที่ต้องการแก้ไข" };
+    return { success: false, message: "สร้างแผนคอมมิชชั่นไม่สำเร็จ" };
   }
+
   return { success: true, plan: result.data as CommissionPlan };
 }

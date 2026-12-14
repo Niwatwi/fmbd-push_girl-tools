@@ -494,7 +494,7 @@ export async function getCurrentUserPromotionBriefAction() {
 }
 
 export async function savePromotionAction(payload: SavePromotionPayload) {
-  await requireAdminSession();
+  const actor = await requireAdminSession();
   const supabase = await createClient();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -601,31 +601,18 @@ export async function savePromotionAction(payload: SavePromotionPayload) {
   promoData.target_value = targetType === "ALL" ? "" : targetValue;
 
   if (id) {
-    const { error: updateError } = await supabase
-      .from("promotions")
-      .update(promoData)
-      .eq("id", id);
-
-    if (updateError) return { success: false, message: updateError.message };
-
-    const { error: deleteItemsError } = await supabase
-      .from("promotion_items")
-      .delete()
-      .eq("promotion_id", id);
-    if (deleteItemsError) {
-      return { success: false, message: deleteItemsError.message };
-    }
-
-    if (items.length > 0) {
-      const itemsToInsert = items.map((item) => ({
-        promotion_id: id,
-        ...item,
-      }));
-      const { error: itemError } = await supabase
-        .from("promotion_items")
-        .insert(itemsToInsert);
-
-      if (itemError) return { success: false, message: itemError.message };
+    const { error: updateError } = await adminDatabase.rpc(
+      "update_promotion_with_revision",
+      {
+        p_promotion_id: id,
+        p_promotion: promoData,
+        p_items: items,
+        p_actor_user_id: actor.id,
+        p_actor_name: actor.username,
+      },
+    );
+    if (updateError) {
+      return { success: false, message: updateError.message };
     }
   } else {
     const { data: promo, error: promoError } = await supabase

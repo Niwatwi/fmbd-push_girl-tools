@@ -33,6 +33,7 @@ import { getAllPromotionsAction } from "@/app/admin/promotions/actions";
 import { matchesPromotionTarget } from "@/utils/target-scope";
 import { matchesPromotionStaffGroup } from "@/utils/promotion-matching";
 import { resolveTargetAccountRuleName } from "@/utils/target-account-rule";
+import CampaignRevisionHistoryButton from "@/app/admin/components/CampaignRevisionHistoryButton";
 import { useRouter } from "next/navigation";
 
 // โปรโมชันที่ใช้กับร้านนี้: เปิดใช้งาน ตรงเป้าหมาย (ALL / รายสาขา / Account) และอิงตามวันที่ที่เลือก (หรือทั้งหมดเมื่อเปิดโหมดย้อนหลัง)
@@ -710,6 +711,12 @@ export default function AdminTargetManagement() {
               </button>
             )}
           </div>
+          {isEditing && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10px] font-bold text-amber-900">
+              การแก้ Target จะมีผลย้อนหลังกับรายงานในขอบเขตนี้
+              และบันทึกค่าเดิมไว้ในประวัติ
+            </p>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1">
@@ -1430,6 +1437,10 @@ export default function AdminTargetManagement() {
                             >
                               <Edit3 size={12} />
                             </button>
+                            <CampaignRevisionHistoryButton
+                              entityType="PERFORMANCE_TARGET"
+                              entityId={item.id}
+                            />
                             <button
                               onClick={() =>
                                 handleDeleteClick(
