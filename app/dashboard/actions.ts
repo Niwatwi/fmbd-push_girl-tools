@@ -1689,7 +1689,9 @@ export async function getAdminSalarySummaryReportAction(params?: {
         : [];
       const snapshotTargetQty = reportProducts.reduce(
         (sum: number, product: any) =>
-          sum + Number(product.promotion_target_qty || 0),
+          String(product.item_scope || "OUR").toUpperCase() === "COMPETITOR"
+            ? sum
+            : sum + Number(product.promotion_target_qty || 0),
         0,
       );
       const calculationPeriod = String(
@@ -1701,14 +1703,11 @@ export async function getAdminSalarySummaryReportAction(params?: {
       const storeTargetPacks = storeTarget
         ? getStoreTargetPacks(storeTarget)
         : 0;
-      const monthlyTargetBaseQty =
+      const targetBaseQty =
         staffGroup === "BA"
-          ? promotionTargetQty || snapshotTargetQty || storeTargetPacks
+          ? promotionTargetQty || storeTargetPacks || snapshotTargetQty
           : storeTargetPacks || promotionTargetQty || snapshotTargetQty;
-      const targetQty =
-        calculationPeriod === "MONTHLY"
-          ? monthlyTargetBaseQty
-          : snapshotTargetQty || promotionTargetQty || storeTargetPacks;
+      const targetQty = targetBaseQty;
 
       if (rules && targetQty > 0 && reportProducts.length > 0) {
         const targetByBarcode = new Map<string, number>();
@@ -1786,7 +1785,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
                   ) || 0
                 : userGroup.workDaysByMonth.get(monthKey) || 0;
           const dayShare = Math.min(workedDays / daysInMonth, 1);
-          const proratedTargetQty = monthlyTargetBaseQty * dayShare;
+          const proratedTargetQty = targetBaseQty * dayShare;
           if (proratedTargetQty <= 0) return;
           userGroup.monthlyCampaignDates.add(dateKey);
           const effectiveRules = prepareMonthlyRules(

@@ -69,7 +69,11 @@ export default function AdminUserSkuSalesPage() {
       const params = { startDate, endDate };
       const [result, salaryResult] = await Promise.all([
         getAdminUserSkuSalesReportAction(params),
-        getAdminSalarySummaryReportAction(params),
+        getAdminSalarySummaryReportAction({
+          ...params,
+          commissionStartDate: startDate,
+          commissionEndDate: endDate,
+        }),
       ]);
       if (!result.success) {
         throw new Error(result.message || "ไม่สามารถโหลดสรุปยอดขายราย SKU ได้");
