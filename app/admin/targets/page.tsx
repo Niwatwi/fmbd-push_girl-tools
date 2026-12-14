@@ -32,18 +32,8 @@ import {
 import { getAllPromotionsAction } from "@/app/admin/promotions/actions";
 import { matchesPromotionTarget } from "@/utils/target-scope";
 import { matchesPromotionStaffGroup } from "@/utils/promotion-matching";
+import { resolveTargetAccountRuleName } from "@/utils/target-account-rule";
 import { useRouter } from "next/navigation";
-
-// 🔍 Helper เช็คว่าเป็น BigC หรือไม่
-const checkIsBigC = (code: string = "", name: string = "") => {
-  const cleanCode = code.toLowerCase().replace(/\s+/g, "");
-  const cleanName = name.toLowerCase().replace(/\s+/g, "");
-  return (
-    cleanCode.includes("pgbc") ||
-    cleanCode.includes("bigc") ||
-    cleanName.includes("bigc")
-  );
-};
 
 // โปรโมชันที่ใช้กับร้านนี้: เปิดใช้งาน ตรงเป้าหมาย (ALL / รายสาขา / Account) และอิงตามวันที่ที่เลือก (หรือทั้งหมดเมื่อเปิดโหมดย้อนหลัง)
 const isPromotionApplicable = (
@@ -158,7 +148,15 @@ export default function AdminTargetManagement() {
     },
   ]);
 
-  const isBigC = checkIsBigC(storeCode, storeName);
+  const selectedPromotion = promotions.find(
+    (promotion) => String(promotion.id) === String(promotionId),
+  );
+  const ruleAccountName = resolveTargetAccountRuleName(
+    selectedPromotion,
+    scopeType,
+    scopeValue,
+    masterStores,
+  );
 
   const targetSetsCounted = productRows.reduce(
     (sum, row) => sum + Number(row.target || 0),
@@ -910,17 +908,21 @@ export default function AdminTargetManagement() {
                       <span>รวมผลงานทุกสาขาและ Account ของเดือน</span>
                     </div>
                   </div>
-                ) : isBigC ? (
-                  <div className="bg-emerald-50 text-emerald-800 border-emerald-200 flex items-center gap-2 p-1.5 rounded-lg">
+                ) : ruleAccountName ? (
+                  <div className="bg-indigo-50 text-indigo-800 border-indigo-200 flex items-center gap-2 p-1.5 rounded-lg">
                     <CheckCircle2
                       size={16}
-                      className="text-emerald-600 shrink-0"
+                      className="text-indigo-600 shrink-0"
                     />
                     <div>
                       <span className="font-bold block">
-                        เกณฑ์ BigC Target:
+                        {ruleAccountName} Rule:
                       </span>
-                      <span>นับรวมเฉพาะรายการที่ 1 และ 2</span>
+                      <span>
+                        {selectedPromotion
+                          ? "รวมสินค้าทุกรายการในโปรโมชั่นที่เลือก"
+                          : "รวมสินค้าทุกรายการที่ตั้งเป้า"}
+                      </span>
                     </div>
                   </div>
                 ) : (
@@ -930,10 +932,8 @@ export default function AdminTargetManagement() {
                       className="text-blue-600 shrink-0"
                     />
                     <div>
-                      <span className="font-bold block">
-                        เกณฑ์ Tops Target:
-                      </span>
-                      <span>นับรวมทุกรายการสินค้า</span>
+                      <span className="font-bold block">เกณฑ์ Target:</span>
+                      <span>รวมสินค้าทุกรายการที่ตั้งเป้า</span>
                     </div>
                   </div>
                 )}
@@ -1187,15 +1187,11 @@ export default function AdminTargetManagement() {
                 <div className="flex items-center gap-1 text-amber-400 font-bold">
                   <DollarSign size={13} /> สรุปเป้าหมาย & รายได้น้องเชียร์
                 </div>
-                {scopeValue && scopeType !== "EMPLOYEE" && (
+                {scopeValue && ruleAccountName && (
                   <span
-                    className={`text-[9px] px-2 py-0.5 rounded-md font-bold uppercase ${
-                      isBigC
-                        ? "bg-emerald-900 text-emerald-300 border border-emerald-700"
-                        : "bg-blue-900 text-blue-300 border border-blue-700"
-                    }`}
+                    className="text-[9px] px-2 py-0.5 rounded-md font-bold uppercase bg-indigo-900 text-indigo-300 border border-indigo-700"
                   >
-                    {isBigC ? "BigC Rule" : "Tops Rule"}
+                    {ruleAccountName} Rule
                   </span>
                 )}
               </div>
@@ -1310,10 +1306,17 @@ export default function AdminTargetManagement() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                   {filteredTargets.map((item) => {
-                    const isRowBigC = checkIsBigC(
-                      item.scope_value || item.store_code,
-                      item.scope_label || item.store_name,
+                    const rowPromotion = promotions.find(
+                      (promotion) =>
+                        String(promotion.id) === String(item.promotion_id),
                     );
+                    const rowRuleAccountName =
+                      resolveTargetAccountRuleName(
+                        rowPromotion,
+                        item.scope_type,
+                        item.scope_value || item.store_code,
+                        masterStores,
+                      );
                     const rowPeriod =
                       item.calculation_period ||
                       promotions.find(
@@ -1402,17 +1405,11 @@ export default function AdminTargetManagement() {
                         </td>
                         <td className="p-3 text-center">
                           <span
-                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
-                              isRowBigC
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : "bg-blue-50 text-blue-700 border-blue-200"
-                            }`}
+                            className="text-[10px] font-extrabold px-2 py-0.5 rounded-full border bg-indigo-50 text-indigo-700 border-indigo-200"
                           >
-                            {item.scope_type === "EMPLOYEE"
-                              ? "Employee"
-                              : isRowBigC
-                                ? "BigC Rule"
-                                : "Tops Rule"}
+                            {rowRuleAccountName
+                              ? `${rowRuleAccountName} Rule`
+                              : "ไม่ระบุ Account"}
                           </span>
                         </td>
                         <td className="p-3 text-center font-mono font-bold text-slate-700">
