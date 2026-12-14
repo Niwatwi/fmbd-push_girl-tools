@@ -509,6 +509,7 @@ export default function PromotionsAdminPage() {
       return;
     }
     if (
+      !commissionPlanId &&
       items.some(
         (item) =>
           item.item_scope !== "COMPETITOR" && Number(item.target_qty || 0) <= 0,
@@ -985,11 +986,12 @@ export default function PromotionsAdminPage() {
         <section className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-3">
           <div>
             <h3 className="text-xs font-black text-emerald-900">
-              รอบคำนวณ Target และคอมมิชชั่น
+              รอบคำนวณ Target ของโปรโมชั่นนี้
             </h3>
             <p className="mt-1 text-[10px] text-slate-600">
-              รายเดือนรวมยอดและ Target ตลอดเดือนปฏิทิน
-              ของโปรโมชั่นนี้ก่อนคำนวณกติกาโปรโมชั่น
+              {commissionPlanId
+                ? "ระยะนี้ใช้ติดตาม Target รายสินค้า/โปรโมชั่นเท่านั้น คอมมิชชั่น BA ใช้ Target และเรทจากแผนรวม"
+                : "ระยะนี้กำหนดการรวม Target รายสินค้าและการคำนวณคอมมิชชั่นของโปรโมชั่นนี้"}
             </p>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -1011,19 +1013,28 @@ export default function PromotionsAdminPage() {
             </button>
           </div>
           <p className="text-[10px] text-slate-600">
-            {calculationPeriod === "MONTHLY"
-              ? "Target ของสินค้าและยอดขายจะนับเป็นยอดรวมของรอบเดือน และจ่ายคอมมิชชั่นตามผลงานรวม"
-              : "Target และยอดขายจะเริ่มนับใหม่ทุกวัน และคำนวณคอมมิชชั่นรายวัน"}
+            {commissionPlanId
+              ? "Target ราย SKU จะนับตามรอบที่เลือก ส่วนคอมมิชชั่นจากแผนจะคำนวณรวมรายเดือน"
+              : calculationPeriod === "MONTHLY"
+                ? "Target ของสินค้าและยอดขายจะนับเป็นยอดรวมของรอบเดือน และจ่ายคอมมิชชั่นตามผลงานรวม"
+                : "Target และยอดขายจะเริ่มนับใหม่ทุกวัน และคำนวณคอมมิชชั่นรายวัน"}
           </p>
-          <div>
-            <h4 className="text-xs font-black text-emerald-900">
-              เรทคอมมิชชั่นเฉพาะโปรโมชั่นนี้
-            </h4>
-            <p className="mt-1 text-[10px] text-slate-600">
-              ใช้เมื่อไม่ได้ผูกแผนคอมมิชชั่นรายเดือนด้านบน
+          {commissionPlanId ? (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[10px] font-bold text-amber-900">
+              เลือกแผนคอมมิชชั่นรวมแล้ว ไม่ต้องตั้งเรทคอมมิชชั่นซ้ำในโปรโมชั่นนี้
+              และ Target ต่อ SKU ด้านล่างสามารถเว้นเป็น 0 ได้
             </p>
-          </div>
-          <div className="space-y-2">
+          ) : (
+            <>
+              <div>
+                <h4 className="text-xs font-black text-emerald-900">
+                  เรทคอมมิชชั่นเฉพาะโปรโมชั่นนี้
+                </h4>
+                <p className="mt-1 text-[10px] text-slate-600">
+                  ใช้เมื่อไม่ได้ผูกแผนคอมมิชชั่นรายเดือนด้านบน
+                </p>
+              </div>
+              <div className="space-y-2">
             {commissionRules.tiers.map((tier, index) => (
               <div
                 key={index}
@@ -1167,6 +1178,8 @@ export default function PromotionsAdminPage() {
               />
             </label>
           </div>
+            </>
+          )}
         </section>
 
         <div className="space-y-3 pt-2">
@@ -1182,6 +1195,12 @@ export default function PromotionsAdminPage() {
               + เพิ่มรายการสินค้า
             </button>
           </div>
+          {commissionPlanId && (
+            <p className="rounded-lg border border-blue-200 bg-blue-50 p-2 text-[10px] leading-4 text-blue-900">
+              ยังต้องกำหนดสินค้า/Barcode ของ Account นี้สำหรับรายงานขาย
+              แต่ไม่ต้องกระจาย Target รวมลงแต่ละ SKU; ตั้ง Target รวมไว้ในแผนคอมมิชชั่นแล้ว
+            </p>
+          )}
 
           {items.map((item, index) => (
             <div
@@ -1304,7 +1323,9 @@ export default function PromotionsAdminPage() {
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <label className="text-[10px] font-bold text-slate-500">
-                  Target รอบนี้ (หน่วยนับเป้า)
+                  {commissionPlanId
+                    ? "Target ราย SKU (เสริม)"
+                    : "Target รอบนี้ (หน่วยนับเป้า)"}
                   <input
                     type="number"
                     min="0"
@@ -1314,6 +1335,11 @@ export default function PromotionsAdminPage() {
                     }
                     className="mt-1 w-full rounded border border-slate-300 bg-white p-1.5 text-xs"
                   />
+                  {commissionPlanId && (
+                    <span className="mt-1 block font-medium text-slate-500">
+                      เว้น 0 ได้; ใช้เฉพาะเป้ารายสินค้า ไม่กระทบคอมมิชชั่นรวม
+                    </span>
+                  )}
                 </label>
                 <label className="text-[10px] font-bold text-slate-500">
                   จำนวนที่นับเข้า Target ต่อชิ้นขาย
