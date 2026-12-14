@@ -7,6 +7,10 @@ import {
   requireAdminSession,
   requireUserOrAdminSession,
 } from "@/utils/auth";
+import {
+  matchesPromotionStaffGroup,
+  matchesPromotionStoreTarget,
+} from "@/utils/promotion-matching";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 
@@ -61,7 +65,6 @@ export interface FullActivityReportInput {
   userId: number;
   storeCode: string;
   promotionId?: number | string;
-  promotionCommissionRules?: Record<string, unknown> | null;
   trafficCount: number;
   approachCount: number;
   closedSalesCount: number;
@@ -158,6 +161,13 @@ export async function uploadDailyReportPhotoAction(input: {
 
 // 1. ค้นหาบาร์โค้ดสินค้าในตารางหลัก
 export async function getProductByBarcode(barcode: string) {
+  if (!(await getUserSession())) {
+    return {
+      success: false,
+      product: null,
+      message: "กรุณาเข้าสู่ระบบ",
+    };
+  }
   const supabase = getClientInstance();
   const cleanBarcode = barcode.toString().trim();
   try {
@@ -436,15 +446,33 @@ export async function submitFullDailyActivityReportAction(
   const supabase = getClientInstance();
   try {
     const userId = payload.userId;
+    const reportDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Bangkok",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    let campaignItemsByBarcode = new Map<string, any>();
+    let promotionCommissionRules: Record<string, unknown> | null = null;
     const { data: attendance, error: attendanceError } = await supabase
       .from("pg_attendance_logs")
-      .select("id")
+      .select("id, check_in_at")
       .eq("id", payload.attendanceLogId)
       .eq("user_id", userId)
       .eq("store_code", payload.storeCode)
       .maybeSingle();
-    if (attendanceError || !attendance) {
+    if (attendanceError) throw attendanceError;
+    if (!attendance) {
       throw new Error("ไม่พบรายการลงเวลาของพนักงานในร้านนี้");
+    }
+    const attendanceDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Bangkok",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(attendance.check_in_at));
+    if (attendanceDate !== reportDate) {
+      throw new Error("ไม่สามารถส่งรายงานด้วยรายการลงเวลาคนละวันได้");
     }
     const storageUrlPrefix = `${supabaseUrl.replace(/\/$/, "")}/storage/v1/object/public/pg-attendance-photos/`;
     const requirePhotoUrl = (url: string | undefined) => {
@@ -475,6 +503,7 @@ export async function submitFullDailyActivityReportAction(
       if (campaignError || !campaign) {
         throw new Error("ไม่พบแคมเปญหรือแคมเปญถูกปิดใช้งานแล้ว");
       }
+      promotionCommissionRules = campaign.commission_rules || null;
 
       const today = new Intl.DateTimeFormat("en-CA", {
         timeZone: "Asia/Bangkok",
@@ -489,15 +518,15 @@ export async function submitFullDailyActivityReportAction(
         throw new Error("แคมเปญนี้อยู่นอกช่วงวันที่ใช้งาน");
       }
 
-      const { data: storeResult } = await supabase
+      const { data: storeResult, error: storeError } = await supabase
         .from("pg_stores")
-        .select("account")
+        .select("account, company_tag")
         .eq("store_code", payload.storeCode)
         .order("id", { ascending: true })
         .limit(1)
         .maybeSingle();
+      if (storeError) throw storeError;
 
-      const storeCompanyTag = String(storeResult?.account || "");
       const { data: userProfile } = await supabase
         .from("user_profiles")
         .select("company_tag")
@@ -506,24 +535,19 @@ export async function submitFullDailyActivityReportAction(
       const userStaffGroup = String(
         userProfile?.company_tag || "",
       ).toUpperCase();
-      const campaignStaffGroup = String(
-        campaign.staff_group || "ALL",
-      ).toUpperCase();
-      const staffMatches =
-        campaignStaffGroup === "ALL" ||
-        (campaignStaffGroup === "PG" && userStaffGroup.startsWith("PG")) ||
-        (campaignStaffGroup === "BA" && userStaffGroup.startsWith("BA"));
+      const staffMatches = matchesPromotionStaffGroup(
+        campaign,
+        userStaffGroup,
+      );
       if (!staffMatches) {
         throw new Error("แคมเปญนี้ไม่ได้กำหนดให้กับกลุ่มพนักงานของคุณ");
       }
 
-      const targetMatches =
-        campaign.target_type === "ALL" ||
-        (campaign.target_type === "STORE_CODE" &&
-          String(campaign.target_value) === String(payload.storeCode)) ||
-        (campaign.target_type === "COMPANY_TAG" &&
-          String(campaign.target_value).trim().toLowerCase() ===
-            storeCompanyTag.trim().toLowerCase());
+      const targetMatches = matchesPromotionStoreTarget(campaign, {
+        store_code: payload.storeCode,
+        account: storeResult?.account,
+        company_tag: storeResult?.company_tag,
+      });
       if (!targetMatches) {
         throw new Error("แคมเปญนี้ไม่ได้กำหนดให้กับ Account/สาขานี้");
       }
@@ -535,6 +559,14 @@ export async function submitFullDailyActivityReportAction(
           )
           .filter(Boolean),
       );
+      campaignItemsByBarcode = new Map(
+        (campaign.items || [])
+          .map((item: any) => [
+            String(item.products?.barcode || item.barcode || "").trim(),
+            item,
+          ])
+          .filter(([barcode]: [string, any]) => Boolean(barcode)),
+      );
       const invalidProduct = (payload.products || []).some(
         (product) => !allowedBarcodes.has(String(product.barcode).trim()),
       );
@@ -542,14 +574,6 @@ export async function submitFullDailyActivityReportAction(
         throw new Error("พบสินค้าที่ไม่ได้ถูกกำหนดไว้ในแคมเปญนี้");
       }
     }
-
-    const now = new Date();
-    const reportDate = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Bangkok",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(now);
 
     const giftOrangeBefore = Number(payload.giftOrangeBefore || 0);
     const giftOrangeGiven = Number(payload.giftOrangeGiven || 0);
@@ -595,7 +619,7 @@ export async function submitFullDailyActivityReportAction(
       user_id: userId,
       store_code: payload.storeCode,
       promotion_id: payload.promotionId ? String(payload.promotionId) : null,
-      promotion_commission_rules: payload.promotionCommissionRules || null,
+      promotion_commission_rules: promotionCommissionRules,
       report_date: reportDate,
       traffic_count: Number(payload.trafficCount || 0),
       approach_count: Number(payload.approachCount || 0),
@@ -661,9 +685,21 @@ export async function submitFullDailyActivityReportAction(
         report_id: reportData.id,
         barcode: prod.barcode,
         descriptions: prod.descriptions,
-        item_scope: prod.item_scope || "OUR",
-        credit_factor: Number(prod.credit_factor ?? 1),
-        promotion_target_qty: Number(prod.promotion_target_qty || 0),
+        item_scope:
+          campaignItemsByBarcode.get(String(prod.barcode).trim())?.item_scope ||
+          prod.item_scope ||
+          "OUR",
+        credit_factor: Number(
+          campaignItemsByBarcode.get(String(prod.barcode).trim())
+            ?.credit_factor ??
+            prod.credit_factor ??
+            1,
+        ),
+        promotion_target_qty: Number(
+          campaignItemsByBarcode.get(String(prod.barcode).trim())?.target_qty ??
+            prod.promotion_target_qty ??
+            0,
+        ),
         competitor_price: Number(prod.competitor_price || 0),
         price_our: Number(prod.price_our || 0),
         stock_before: Number(prod.stock_before || 0),
@@ -684,6 +720,7 @@ export async function submitFullDailyActivityReportAction(
             "Insert pg_daily_report_products error:",
             prodInsertError.message,
           );
+          throw prodInsertError;
         }
       }
     }

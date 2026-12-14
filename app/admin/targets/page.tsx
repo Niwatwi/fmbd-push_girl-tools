@@ -30,6 +30,7 @@ import {
   getProducts,
 } from "@/app/dashboard/actions";
 import { getAllPromotionsAction } from "@/app/admin/promotions/actions";
+import { matchesPromotionStoreTarget } from "@/utils/promotion-matching";
 import { useRouter } from "next/navigation";
 
 // 🔍 Helper เช็คว่าเป็น BigC หรือไม่
@@ -42,11 +43,6 @@ const checkIsBigC = (code: string = "", name: string = "") => {
     cleanName.includes("bigc")
   );
 };
-
-const normalizeText = (value: unknown) =>
-  String(value ?? "")
-    .trim()
-    .toLowerCase();
 
 // โปรโมชันที่ใช้กับร้านนี้: เปิดใช้งาน ตรงเป้าหมาย (ALL / รายสาขา / Account) และอิงตามวันที่ที่เลือก (หรือทั้งหมดเมื่อเปิดโหมดย้อนหลัง)
 const isPromotionApplicable = (
@@ -80,15 +76,7 @@ const isPromotionApplicable = (
     }
   }
 
-  if (promo.target_type === "ALL") return true;
-  if (!store) return false;
-  if (promo.target_type === "STORE_CODE") {
-    return String(promo.target_value) === String(store.store_code);
-  }
-  if (promo.target_type === "COMPANY_TAG") {
-    return normalizeText(promo.target_value) === normalizeText(store.account);
-  }
-  return false;
+  return matchesPromotionStoreTarget(promo, store);
 };
 
 export default function AdminTargetManagement() {
@@ -98,6 +86,7 @@ export default function AdminTargetManagement() {
   const [promotions, setPromotions] = useState<any[]>([]);
   const [productsList, setProductsList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [isEditing, setIsEditing] = useState(false);
@@ -160,6 +149,7 @@ export default function AdminTargetManagement() {
   // 🔄 ดึงข้อมูลร้านค้า, สินค้า และเป้าหมายจาก Database
   const initPageData = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const [storesRes, targetsRes, productsRes, promotionsRes] =
         await Promise.all([
@@ -169,16 +159,26 @@ export default function AdminTargetManagement() {
           getAllPromotionsAction(),
         ]);
 
-      if (storesRes.success) setMasterStores(storesRes.data);
-      if (targetsRes.success) setTargetsList(targetsRes.data);
-      if (productsRes.success && productsRes.data) {
-        setProductsList(productsRes.data);
-      }
-      if (promotionsRes.success && promotionsRes.promotions) {
-        setPromotions(promotionsRes.promotions);
-      }
+      if (!storesRes.success)
+        throw new Error(storesRes.message || "โหลดข้อมูลสาขาไม่สำเร็จ");
+      if (!targetsRes.success)
+        throw new Error(targetsRes.message || "โหลดข้อมูล Target ไม่สำเร็จ");
+      if (!productsRes.success)
+        throw new Error(productsRes.message || "โหลดข้อมูลสินค้าไม่สำเร็จ");
+      if (!promotionsRes.success)
+        throw new Error(
+          promotionsRes.message || "โหลดข้อมูลรอบโปรโมชั่นไม่สำเร็จ",
+        );
+
+      setMasterStores(storesRes.data || []);
+      setTargetsList(targetsRes.data || []);
+      setProductsList(productsRes.data || []);
+      setPromotions(promotionsRes.promotions || []);
     } catch (error) {
       console.error("Error loading page data:", error);
+      setLoadError(
+        error instanceof Error ? error.message : "โหลดข้อมูลไม่สำเร็จ",
+      );
     } finally {
       setLoading(false);
     }
@@ -545,6 +545,23 @@ export default function AdminTargetManagement() {
           </div>
         </div>
       </nav>
+
+      {loadError && (
+        <div
+          role="alert"
+          className="mx-auto mt-4 flex max-w-7xl items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-bold text-red-800"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void initPageData()}
+            disabled={loading}
+            className="shrink-0 rounded-lg bg-red-700 px-3 py-1.5 text-white disabled:opacity-50"
+          >
+            ลองอีกครั้ง
+          </button>
+        </div>
+      )}
 
       {/* MAIN BODY CONTENT */}
       <main className="max-w-7xl mx-auto px-6 py-6 grid grid-cols-1 lg:grid-cols-3 gap-6">

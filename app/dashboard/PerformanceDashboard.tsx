@@ -28,6 +28,7 @@ import {
   getUserDashboardDataAction,
   getUserDashboardHistoryAction,
 } from "./actions";
+import { calculateSalesRevenue } from "@/utils/sales-revenue";
 
 type Product = {
   barcode: string | null;
@@ -488,9 +489,6 @@ export default function PerformanceDashboard({
         }
       }
       const store = stores.get(String(report.store_code));
-      const isBigC = /big\s*c|pgbc/i.test(
-        `${store?.store_name || ""} ${store?.store_code || ""} ${store?.account || ""} ${store?.company_tag || ""}`,
-      );
       if (campaign?.track_gift_inventory) {
         for (const [giftKey, quantity] of Object.entries(
           report.promotion_gift_given || {},
@@ -519,9 +517,10 @@ export default function PerformanceDashboard({
           productDaily.get(reportDay) || new Map<string, number>();
         dayProducts.set(key, (dayProducts.get(key) || 0) + qty);
         productDaily.set(reportDay, dayProducts);
-        const credited = qty * Number(product.credit_factor ?? 1);
+        const creditFactor = Number(product.credit_factor ?? 1);
+        const credited = qty * creditFactor;
         const price = Number(product.price_our || 0);
-        const amount = (isBigC ? Math.floor(qty / 2) : qty) * price;
+        const amount = calculateSalesRevenue(qty, price);
         point.units += qty;
         point.revenue += amount;
         if (reportDay !== date) continue;
@@ -830,7 +829,9 @@ export default function PerformanceDashboard({
           </section>
         </div>
         <p className="text-[11px] text-slate-500">
-          ยอดคิดผลงานใช้ตัวคูณที่บันทึกในรายงาน เป้ารายวันรวมตามรายงาน
+          ยอดคิดผลงานใช้ตัวคูณที่บันทึกในรายงาน
+          ส่วนมูลค่าขายใช้จำนวนขายคูณราคาที่พนักงานบันทึก
+          เป้ารายวันรวมตามรายงาน
           ส่วนเป้ารายเดือนนับหนึ่งครั้งต่อร้าน แคมเปญ และเดือนที่มีรายงาน
           โดยใช้เป้าร้านที่ตั้งอยู่ปัจจุบันเมื่อแคมเปญตรงกัน
           มิฉะนั้นใช้เป้าในรายงาน หากไม่มีเป้าจะแสดงเป็น -

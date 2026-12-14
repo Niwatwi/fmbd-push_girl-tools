@@ -1253,9 +1253,6 @@ export default function DailyReportPage() {
             promotionId: isPromotionActiveToday
               ? activePromotion?.id
               : undefined,
-            promotionCommissionRules: isPromotionActiveToday
-              ? activePromotion?.commission_rules || null
-              : null,
             promotionGiftGiven:
               activePromotion?.gift_items?.length && isPromotionActiveToday
                 ? Object.fromEntries(

@@ -7,6 +7,10 @@ import {
   requireAdminSession,
   requireUserOrAdminSession,
 } from "@/utils/auth";
+import {
+  matchesPromotionStaffGroup,
+  matchesPromotionStoreTarget,
+} from "@/utils/promotion-matching";
 
 // ----------------------------------------------------------------
 // Interfaces & Types
@@ -114,6 +118,7 @@ export interface SavePromotionPayload {
 // Server Actions
 // ----------------------------------------------------------------
 export async function getAllPromotionsAction() {
+  await requireAdminSession();
   const supabase = await createClient();
 
   // ลองดึงแบบเชื่อมตาราง products
@@ -148,6 +153,7 @@ export async function getAllPromotionsAction() {
 // app/admin/promotions/actions.ts
 
 export async function getPromotionOptionsAction() {
+  await requireAdminSession();
   const supabase = await createClient();
 
   const { data, error } = await supabase
@@ -217,14 +223,6 @@ export async function getPromotionByStoreAction(
       .maybeSingle();
     if (attendanceError || !attendance)
       throw new Error("ไม่มีสิทธิ์ดูโปรโมชั่นของร้านนี้");
-    const { data: store, error: storeError } = await supabase
-      .from("pg_stores")
-      .select("account")
-      .eq("store_code", authorizedStoreCode)
-      .limit(1)
-      .maybeSingle();
-    if (storeError) throw storeError;
-    authorizedCompanyTags = store?.account ? [store.account] : [];
     const { data: profile } = await supabase
       .from("user_profiles")
       .select("company_tag")
@@ -238,6 +236,20 @@ export async function getPromotionByStoreAction(
       .eq("id", Number(userId))
       .maybeSingle();
     authorizedStaffGroup = String(profile?.company_tag || "").toUpperCase();
+  }
+
+  if (authorizedStoreCode) {
+    const { data: store, error: storeError } = await supabase
+      .from("pg_stores")
+      .select("account, company_tag")
+      .eq("store_code", authorizedStoreCode)
+      .limit(1)
+      .maybeSingle();
+    if (storeError) throw storeError;
+    const storeTags = [store?.account, store?.company_tag].filter(Boolean);
+    authorizedCompanyTags = isAdmin
+      ? [...authorizedCompanyTags, ...storeTags]
+      : storeTags;
   }
 
   const { data, error } = await supabase
@@ -273,6 +285,7 @@ export async function getPromotionByStoreAction(
 
   // กรองเฉพาะโปรโมชันที่ตรงกับสาขาหรือ Account ที่ผู้ใช้รับผิดชอบ
   const filteredPromotions = data.filter((promo) => {
+    if (!matchesPromotionStaffGroup(promo, authorizedStaffGroup)) return false;
     if (
       !includeUpcoming &&
       promo.start_date &&
@@ -283,13 +296,13 @@ export async function getPromotionByStoreAction(
     if (promo.end_date && String(promo.end_date).slice(0, 10) < today) {
       return false;
     }
-    if (promo.target_type === "ALL") return true;
     if (
-      promo.target_type === "STORE_CODE" &&
-      storeCode &&
-      promo.target_value === storeCode
-    )
+      matchesPromotionStoreTarget(promo, {
+        store_code: storeCode,
+      })
+    ) {
       return true;
+    }
     if (
       promo.target_type === "COMPANY_TAG" &&
       companyTags.has(String(promo.target_value).trim().toLowerCase())
@@ -442,7 +455,13 @@ export async function savePromotionAction(payload: SavePromotionPayload) {
 
     if (updateError) return { success: false, message: updateError.message };
 
-    await supabase.from("promotion_items").delete().eq("promotion_id", id);
+    const { error: deleteItemsError } = await supabase
+      .from("promotion_items")
+      .delete()
+      .eq("promotion_id", id);
+    if (deleteItemsError) {
+      return { success: false, message: deleteItemsError.message };
+    }
 
     if (items.length > 0) {
       const itemsToInsert = items.map((item) => ({
@@ -488,7 +507,13 @@ export async function deletePromotionAction(id: number | string) {
   await requireAdminSession();
   const supabase = await createClient();
 
-  await supabase.from("promotion_items").delete().eq("promotion_id", id);
+  const { error: deleteItemsError } = await supabase
+    .from("promotion_items")
+    .delete()
+    .eq("promotion_id", id);
+  if (deleteItemsError) {
+    return { success: false, message: deleteItemsError.message };
+  }
   const { error } = await supabase.from("promotions").delete().eq("id", id);
 
   if (error) return { success: false, message: error.message };
@@ -496,6 +521,7 @@ export async function deletePromotionAction(id: number | string) {
 }
 
 export async function getStoresAction() {
+  await requireAdminSession();
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pg_stores")
@@ -507,6 +533,7 @@ export async function getStoresAction() {
 }
 
 export async function getCompaniesAction() {
+  await requireAdminSession();
   const supabase = await createClient();
   const { data, error } = await supabase.from("products").select("company");
 
@@ -521,6 +548,7 @@ export async function getCompaniesAction() {
 }
 
 export async function getCategoriesAction(company: string) {
+  await requireAdminSession();
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("products")
@@ -541,6 +569,7 @@ export async function getProductsByCompanyAndCategoryAction(
   company: string,
   category: string,
 ) {
+  await requireAdminSession();
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("products")

@@ -25,6 +25,7 @@ import {
 } from "recharts";
 import ThemeToggle from "../components/ThemeToggle";
 import { getUserDashboardDataAction, calculateBigCCommission } from "./actions";
+import { calculateSalesRevenue } from "@/utils/sales-revenue";
 
 interface DashboardClientProps {
   userId: number;
@@ -139,7 +140,8 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
             (res as any).todaySalesTotalPacks ?? totalPacks,
           );
           const totalSets = gSets + bSets + oSets;
-          const totalRev = gSets * gPrice + bSets * bPrice + oSets * oPrice;
+          const totalRev =
+            gPacks * gPrice + bPacks * bPrice + oPacks * oPrice;
 
           const reportProductRows = Array.isArray(
             res.todaySales?.pg_daily_report_products,
@@ -155,18 +157,44 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
             }
             const barcode = String(row.barcode || "").trim();
             if (!barcode) continue;
+            const quantity = Number(row.sales_qty || 0);
+            const price = Number(row.price_our || 0);
+            const revenue = calculateSalesRevenue(quantity, price);
+            const creditedQty =
+              quantity * Number(row.credit_factor ?? 1);
             const existing = salesByBarcode.get(barcode);
             if (existing) {
-              existing.sales_qty =
-                Number(existing.sales_qty || 0) + Number(row.sales_qty || 0);
+              existing.sales_qty += quantity;
+              existing.credited_qty += creditedQty;
+              existing.revenue += revenue;
+              existing.price_our =
+                existing.sales_qty > 0
+                  ? existing.revenue / existing.sales_qty
+                  : price;
             } else {
-              salesByBarcode.set(barcode, { ...row });
+              salesByBarcode.set(barcode, {
+                ...row,
+                sales_qty: quantity,
+                credited_qty: creditedQty,
+                revenue,
+              });
             }
           }
 
+          const reportProductDetails = Array.from(
+            salesByBarcode.values(),
+          ).map((row: any, index) => ({
+            name: row.descriptions || row.barcode || "สินค้า",
+            price: Number(row.price_our || 0),
+            keyedPacks: Number(row.sales_qty || 0),
+            actualSets: Number(row.credited_qty || 0),
+            revenue: Number(row.revenue || 0),
+            colorIndex: index,
+          }));
           const hasCurrentPromotionItems = Array.isArray(
             res.currentPromotion?.items,
           );
+          const hasReportProductRows = reportProductDetails.length > 0;
           const campaignProducts = hasCurrentPromotionItems
             ? (res.currentPromotion?.items || []).filter(
                 (item: any) =>
@@ -181,11 +209,11 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
               ).trim();
               const salesRow = salesByBarcode.get(barcode);
               const keyedPacks = Number(salesRow?.sales_qty || 0);
-              const actualSets = checkIsBigC
-                ? Math.floor(keyedPacks / 2)
-                : keyedPacks;
-              const price =
-                Number(salesRow?.price_our || 0) || Number(item.price || 0);
+              const actualSets = Number(
+                salesRow?.credited_qty ??
+                  keyedPacks * Number(item.credit_factor ?? 1),
+              );
+              const price = Number(salesRow?.price_our ?? 0);
 
               return {
                 name:
@@ -197,20 +225,25 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
                 price,
                 keyedPacks,
                 actualSets,
-                revenue: actualSets * price,
+                revenue: Number(
+                  salesRow?.revenue ??
+                    calculateSalesRevenue(keyedPacks, price),
+                ),
                 colorIndex: index,
               };
             },
           );
           const displayedProductDetails = hasCurrentPromotionItems
             ? campaignProductDetails
+            : hasReportProductRows
+              ? reportProductDetails
             : [
                 {
                   name: "Mild Luxury สีเขียว 90",
                   price: gPrice,
                   keyedPacks: gPacks,
                   actualSets: gSets,
-                  revenue: gSets * gPrice,
+                  revenue: calculateSalesRevenue(gPacks, gPrice),
                   colorIndex: 0,
                 },
                 {
@@ -218,7 +251,7 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
                   price: bPrice,
                   keyedPacks: bPacks,
                   actualSets: bSets,
-                  revenue: bSets * bPrice,
+                  revenue: calculateSalesRevenue(bPacks, bPrice),
                   colorIndex: 1,
                 },
                 {
@@ -226,7 +259,7 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
                   price: oPrice,
                   keyedPacks: oPacks,
                   actualSets: oSets,
-                  revenue: oSets * oPrice,
+                  revenue: calculateSalesRevenue(oPacks, oPrice),
                   colorIndex: 2,
                 },
               ];
@@ -235,19 +268,34 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
                 (sum: number, product: any) => sum + product.keyedPacks,
                 0,
               )
-            : todayTotalPacks;
+            : hasReportProductRows
+              ? reportProductDetails.reduce(
+                  (sum: number, product: any) => sum + product.keyedPacks,
+                  0,
+                )
+              : todayTotalPacks;
           const dashboardSets = hasCurrentPromotionItems
             ? campaignProductDetails.reduce(
                 (sum: number, product: any) => sum + product.actualSets,
                 0,
               )
-            : totalSets;
+            : hasReportProductRows
+              ? reportProductDetails.reduce(
+                  (sum: number, product: any) => sum + product.actualSets,
+                  0,
+                )
+              : totalSets;
           const dashboardRevenue = hasCurrentPromotionItems
             ? campaignProductDetails.reduce(
                 (sum: number, product: any) => sum + product.revenue,
                 0,
               )
-            : totalRev;
+            : hasReportProductRows
+              ? reportProductDetails.reduce(
+                  (sum: number, product: any) => sum + product.revenue,
+                  0,
+                )
+              : totalRev;
 
           setTodaySales({
             totalPacks: dashboardPacks,
@@ -527,7 +575,7 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
             </h4>
             {isBigC && (
               <span className="text-[9px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-                Big C: คิดเงินตามชุดโปร 1 แถม 1
+                Big C: เงิน = จำนวนขาย × ราคาที่บันทึก
               </span>
             )}
           </div>
