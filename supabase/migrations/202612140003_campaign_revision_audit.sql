@@ -15,6 +15,9 @@ create table if not exists public.campaign_revision_audit (
   after_data jsonb not null
 );
 
+alter table public.campaign_revision_audit
+  add column if not exists affected_report_count integer not null default 0;
+
 create index if not exists campaign_revision_audit_entity_idx
   on public.campaign_revision_audit (entity_type, entity_id, changed_at desc);
 
