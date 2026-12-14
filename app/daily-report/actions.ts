@@ -9,8 +9,8 @@ import {
 } from "@/utils/auth";
 import {
   matchesPromotionStaffGroup,
-  matchesPromotionStoreTarget,
 } from "@/utils/promotion-matching";
+import { matchesPromotionTarget } from "@/utils/target-scope";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 
@@ -543,7 +543,8 @@ export async function submitFullDailyActivityReportAction(
         throw new Error("แคมเปญนี้ไม่ได้กำหนดให้กับกลุ่มพนักงานของคุณ");
       }
 
-      const targetMatches = matchesPromotionStoreTarget(campaign, {
+      const targetMatches = matchesPromotionTarget(campaign, {
+        user_id: userId,
         store_code: payload.storeCode,
         account: storeResult?.account,
         company_tag: storeResult?.company_tag,

@@ -9,6 +9,12 @@ import {
 } from "@/utils/auth";
 import { requireKoeAccess } from "@/utils/koe-access";
 import { getMonthlyWageByLogId } from "@/utils/attendance-wages";
+import {
+  normalizeTargetScopeType,
+  findApplicableTarget,
+  matchesPromotionTarget,
+} from "@/utils/target-scope";
+import { matchesPromotionStaffGroup } from "@/utils/promotion-matching";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 function getServerDatabase() {
@@ -416,9 +422,10 @@ export async function getStoreTargets() {
   const supabase = await getAdminClientInstance();
   try {
     const { data, error } = await supabase
-      .from("store_targets")
+      .from("performance_targets")
       .select("*")
-      .order("store_code", { ascending: true });
+      .order("scope_type", { ascending: true })
+      .order("scope_label", { ascending: true });
 
     if (error) throw error;
     return { success: true, data };
@@ -430,6 +437,10 @@ export async function getStoreTargets() {
 
 // 4. บันทึกหรืออัปเดตข้อมูลเป้าหมายสาขาแบบแยกราย SKU
 export async function saveStoreTargetAction(payload: {
+  id?: number | string;
+  scope_type?: string;
+  scope_value?: string;
+  scope_label?: string;
   store_code: string;
   store_name: string;
   target_green90?: number;
@@ -462,6 +473,120 @@ export async function saveStoreTargetAction(payload: {
 }) {
   const supabase = await getAdminClientInstance();
   try {
+    const scopeType = normalizeTargetScopeType(
+      payload.scope_type || "STORE_CODE",
+    );
+    if (!scopeType) throw new Error("ไม่รองรับขอบเขต Target ที่เลือก");
+    let targetEmployeeGroup = "";
+    let canonicalScopeLabel = "";
+    let scopeValue = String(
+      payload.scope_value ||
+        (scopeType === "STORE_CODE" ? payload.store_code : ""),
+    ).trim();
+    let scopeLabel = String(
+      payload.scope_label ||
+        (scopeType === "STORE_CODE" ? payload.store_name : ""),
+    ).trim();
+    if (!scopeValue) throw new Error("กรุณาระบุขอบเขตของ Target");
+
+    if (scopeType === "EMPLOYEE") {
+      const { data: employee, error } = await supabase
+        .from("user_profiles")
+        .select("id, employee_id, display_name, username, company_tag, is_active")
+        .eq("id", scopeValue)
+        .maybeSingle();
+      if (error) throw error;
+      const group = String(employee?.company_tag || "").toUpperCase();
+      if (
+        !employee?.is_active ||
+        (!group.startsWith("PG") && !group.startsWith("BA"))
+      ) {
+        throw new Error("ไม่พบพนักงาน PG/BA ที่เปิดใช้งาน");
+      }
+      scopeValue = String(employee.id);
+      targetEmployeeGroup = group;
+      scopeLabel =
+        scopeLabel ||
+        `${employee.display_name || employee.username || scopeValue}${
+          employee.employee_id ? ` (${employee.employee_id})` : ""
+        }`;
+    } else if (scopeType === "STORE_CODE") {
+      const { data: store, error } = await supabase
+        .from("pg_stores")
+        .select("store_code, store_name")
+        .eq("store_code", scopeValue)
+        .eq("is_active", true)
+        .maybeSingle();
+      if (error) throw error;
+      if (!store) throw new Error("ไม่พบสาขาที่เปิดใช้งาน");
+      scopeValue = String(store.store_code).trim();
+      scopeLabel = store.store_name || scopeLabel || scopeValue;
+      canonicalScopeLabel = String(store.store_name || scopeLabel);
+    } else {
+      const { data: store, error } = await supabase
+        .from("pg_stores")
+        .select("account")
+        .eq("account", scopeValue)
+        .eq("is_active", true)
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      if (!store?.account) throw new Error("ไม่พบ Account ที่เปิดใช้งาน");
+      scopeValue = String(store.account).trim().toLowerCase();
+      scopeLabel = String(store.account).trim();
+      canonicalScopeLabel = scopeLabel;
+    }
+
+    let promotionName =
+      payload.promotion_name ?? payload.promotion_title ?? null;
+    let calculationPeriod = payload.calculation_period || "DAILY";
+    const promotionId =
+      payload.promotion_id == null ? "" : String(payload.promotion_id);
+    if (promotionId) {
+      const { data: promotion, error } = await supabase
+        .from("promotions")
+        .select(
+          "id, campaign_title, target_type, target_value, staff_group, calculation_period",
+        )
+        .eq("id", promotionId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!promotion) throw new Error("ไม่พบโปรโมชั่นที่เลือก");
+      promotionName = promotion.campaign_title || promotionName;
+      calculationPeriod = promotion.calculation_period || calculationPeriod;
+      if (
+        scopeType === "EMPLOYEE" &&
+        !matchesPromotionStaffGroup(promotion, targetEmployeeGroup)
+      ) {
+        throw new Error("กลุ่มพนักงานไม่ตรงกับโปรโมชั่นที่เลือก");
+      }
+      if (
+        scopeType === "EMPLOYEE" &&
+        ["EMPLOYEE", "USER_ID"].includes(
+          String(promotion.target_type || "").toUpperCase(),
+        ) &&
+        !matchesPromotionTarget(promotion, { user_id: scopeValue })
+      ) {
+        throw new Error("โปรโมชั่นนี้กำหนดให้พนักงานคนอื่น");
+      }
+      if (
+        scopeType === "ACCOUNT" &&
+        ["ACCOUNT", "COMPANY_TAG"].includes(
+          String(promotion.target_type || "").toUpperCase(),
+        ) &&
+        !matchesPromotionTarget(promotion, { account: scopeValue })
+      ) {
+        throw new Error("โปรโมชั่นนี้กำหนดให้ Account อื่น");
+      }
+      if (
+        scopeType === "STORE_CODE" &&
+        String(promotion.target_type || "").toUpperCase() === "STORE_CODE" &&
+        !matchesPromotionTarget(promotion, { store_code: scopeValue })
+      ) {
+        throw new Error("โปรโมชั่นนี้กำหนดให้สาขาอื่น");
+      }
+    }
+
     const productRows = payload.products ?? [
       {
         product_id: payload.product1_id ?? null,
@@ -480,22 +605,6 @@ export async function saveStoreTargetAction(payload: {
       },
     ];
 
-    const green = Number(payload.target_green90 ?? productRows[0]?.target ?? 0);
-    const blue = Number(payload.target_blue90 ?? productRows[1]?.target ?? 0);
-    const orange = Number(
-      payload.target_orange100 ?? productRows[2]?.target ?? 0,
-    );
-
-    const priceGreen = Number(
-      payload.price_green90 ?? productRows[0]?.price ?? 150,
-    );
-    const priceBlue = Number(
-      payload.price_blue90 ?? productRows[1]?.price ?? 142,
-    );
-    const priceOrange = Number(
-      payload.price_orange100 ?? productRows[2]?.price ?? 100,
-    );
-
     const totalPacks = productRows.reduce(
       (sum, row) => sum + Number(row.target || 0),
       0,
@@ -506,60 +615,28 @@ export async function saveStoreTargetAction(payload: {
       0,
     );
 
-    const upsertData: any = {
-      store_code: payload.store_code.trim(),
-      store_name: payload.store_name.trim(),
-      target_green90: green,
-      target_blue90: blue,
-      target_orange100: orange,
-      price_green90: priceGreen,
-      price_blue90: priceBlue,
-      price_orange100: priceOrange,
+    const targetData = {
+      scope_type: scopeType,
+      scope_value: scopeValue,
+      scope_label: canonicalScopeLabel || scopeLabel,
+      promotion_id: promotionId,
+      promotion_name: promotionName,
+      calculation_period: calculationPeriod,
       target_packs: totalPacks,
       target_revenue: totalRevenue,
       product_targets: productRows,
-      target_month: new Date().toISOString().split("T")[0],
+      updated_at: new Date().toISOString(),
     };
 
-    productRows.slice(0, 10).forEach((row, index) => {
-      upsertData[`product${index + 1}_id`] =
-        row.product_id == null ? null : String(row.product_id);
-      upsertData[`target${index + 1}`] = Number(row.target || 0);
-      upsertData[`price${index + 1}`] = Number(row.price || 0);
-    });
-
-    for (let index = Math.min(productRows.length, 10); index < 10; index += 1) {
-      upsertData[`product${index + 1}_id`] = null;
-      upsertData[`target${index + 1}`] = 0;
-      upsertData[`price${index + 1}`] = 0;
-    }
-
-    const { data, error } = await supabase
-      .from("store_targets")
-      .upsert(
-        {
-          ...upsertData,
-          promotion_id:
-            payload.promotion_id == null ? null : String(payload.promotion_id),
-          promotion_name: payload.promotion_name ?? null,
-          calculation_period: payload.calculation_period ?? null,
-        },
-        { onConflict: "store_code" },
-      )
-      .select()
-      .single();
-
-    // ฝั่ง DB ที่ยังไม่มีคอลัมน์ promotion_* ให้บันทึกแบบเดิมได้
-    if (error && /promotion_(id|name)/.test(error.message || "")) {
-      const fallback = await supabase
-        .from("store_targets")
-        .upsert(upsertData, { onConflict: "store_code" })
-        .select()
-        .single();
-      if (fallback.error) throw fallback.error;
-      return { success: true, data: fallback.data };
-    }
-
+    const query = payload.id
+      ? supabase
+          .from("performance_targets")
+          .update(targetData)
+          .eq("id", payload.id)
+      : supabase.from("performance_targets").upsert(targetData, {
+          onConflict: "scope_type,scope_value,promotion_id,calculation_period",
+        });
+    const { data, error } = await query.select().single();
     if (error) throw error;
     return { success: true, data };
   } catch (error: any) {
@@ -568,6 +645,26 @@ export async function saveStoreTargetAction(payload: {
       success: false,
       message: error.message || "ไม่สามารถบันทึกเป้าหมายได้",
     };
+  }
+}
+
+export async function getTargetEmployeesAction() {
+  const supabase = await getAdminClientInstance();
+  try {
+    const { data, error } = await supabase
+      .from("user_profiles")
+      .select("id, employee_id, display_name, username, company_tag, is_active")
+      .eq("is_active", true)
+      .order("display_name", { ascending: true });
+    if (error) throw error;
+    const employees = (data || []).filter((employee: any) => {
+      const group = String(employee.company_tag || "").toUpperCase();
+      return group.startsWith("PG") || group.startsWith("BA");
+    });
+    return { success: true, data: employees };
+  } catch (error: any) {
+    console.error("Get target employees error:", error);
+    return { success: false, data: [], message: error.message };
   }
 }
 
@@ -580,6 +677,7 @@ export async function getAvailableStores() {
       .select(
         "id, store_code, store_name, area, company_tag, account, is_active",
       )
+      .eq("is_active", true)
       .order("store_name", { ascending: true });
 
     if (error) throw error;
@@ -669,15 +767,33 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
       ),
     );
 
-    const [targetResult, promotionResult, giftPromotionsResult] =
+    const [
+      employeeTargetsResult,
+      storeTargetsResult,
+      activeStoreResult,
+      promotionResult,
+      giftPromotionsResult,
+    ] =
       await Promise.all([
+        supabase
+          .from("performance_targets")
+          .select("*")
+          .eq("scope_type", "EMPLOYEE")
+          .eq("scope_value", String(userId)),
         activeStoreCode
           ? supabase
-              .from("store_targets")
+              .from("performance_targets")
               .select("*")
+              .eq("scope_type", "STORE_CODE")
+              .eq("scope_value", activeStoreCode)
+          : Promise.resolve({ data: [], error: null }),
+        activeStoreCode
+          ? supabase
+              .from("pg_stores")
+              .select("store_code, account, company_tag")
               .eq("store_code", activeStoreCode)
               .maybeSingle()
-          : Promise.resolve({ data: null }),
+          : Promise.resolve({ data: null, error: null }),
         todayReport?.promotion_id
           ? supabase
               .from("promotions")
@@ -694,7 +810,40 @@ export async function getUserDashboardDataAction(userIdInput: number | string) {
               .in("id", giftPromotionIds)
           : Promise.resolve({ data: [] }),
       ]);
-    const storeTarget = targetResult.data;
+    for (const result of [
+      employeeTargetsResult,
+      storeTargetsResult,
+      activeStoreResult,
+    ]) {
+      if (result.error) throw result.error;
+    }
+    const activeStore = activeStoreResult.data;
+    const accountValue = String(activeStore?.account || "")
+      .trim()
+      .toLowerCase();
+    const accountTargetsResult = accountValue
+      ? await supabase
+          .from("performance_targets")
+          .select("*")
+          .eq("scope_type", "ACCOUNT")
+          .eq("scope_value", accountValue)
+      : { data: [], error: null };
+    if (accountTargetsResult.error) throw accountTargetsResult.error;
+    const currentTarget = findApplicableTarget(
+      [
+        ...(employeeTargetsResult.data || []),
+        ...(storeTargetsResult.data || []),
+        ...(accountTargetsResult.data || []),
+      ],
+      {
+        user_id: userId,
+        store_code: activeStoreCode,
+        account: activeStore?.account,
+        company_tag: activeStore?.company_tag,
+      },
+      todayReport?.promotion_id,
+    );
+    const storeTarget = currentTarget;
     const currentPromotion = promotionResult.data;
     const trackedGiftPromotions = (giftPromotionsResult.data || []).filter(
       (promotion: any) => promotion.track_gift_inventory,
@@ -888,16 +1037,46 @@ export async function getUserDashboardHistoryAction(
         .in("store_code", storeCodes.slice(offset, offset + 100));
       if (error) throw error;
       stores.push(...(data || []));
-      const targetResult = await supabase
-        .from("store_targets")
+    }
+    const accountValues = Array.from(
+      new Set(
+        stores
+          .flatMap((store: any) => [store.account, store.company_tag])
+          .map((value) => String(value || "").trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+    const targetQueries = [
+      supabase
+        .from("performance_targets")
         .select("*")
-        .in("store_code", storeCodes.slice(offset, offset + 100));
-      if (targetResult.error) throw targetResult.error;
+        .eq("scope_type", "EMPLOYEE")
+        .eq("scope_value", String(userId)),
+      ...(storeCodes.length
+        ? [
+            supabase
+              .from("performance_targets")
+              .select("*")
+              .eq("scope_type", "STORE_CODE")
+              .in("scope_value", storeCodes),
+          ]
+        : []),
+      ...(accountValues.length
+        ? [
+            supabase
+              .from("performance_targets")
+              .select("*")
+              .eq("scope_type", "ACCOUNT")
+              .in("scope_value", accountValues),
+          ]
+        : []),
+    ];
+    const targetResults = await Promise.all(targetQueries);
+    for (const result of targetResults) {
+      if (result.error) throw result.error;
       storeTargets.push(
-        ...(targetResult.data || []).map((item: any) => ({
-          store_code: item.store_code,
-          promotion_id: item.promotion_id,
-          calculation_period: item.calculation_period,
+        ...(result.data || []).map((item: any) => ({
+          ...item,
           target_packs: getStoreTargetPacks(item),
         })),
       );
@@ -919,13 +1098,13 @@ export async function getUserDashboardHistoryAction(
 }
 
 // 7. ลบเป้าหมายสาขาออกจากระบบ
-export async function deleteStoreTargetAction(storeCode: string) {
+export async function deleteStoreTargetAction(targetId: number | string) {
   const supabase = await getAdminClientInstance();
   try {
     const { error } = await supabase
-      .from("store_targets")
+      .from("performance_targets")
       .delete()
-      .eq("store_code", storeCode);
+      .eq("id", targetId);
 
     if (error) throw error;
     return { success: true };
@@ -1501,6 +1680,10 @@ export async function getAdminSalarySummaryReportAction(params?: {
     const { data: storeTargetRows } = await supabase
       .from("store_targets")
       .select("*");
+    const { data: scopedTargetRows, error: scopedTargetError } = await supabase
+      .from("performance_targets")
+      .select("*");
+    if (scopedTargetError) throw scopedTargetError;
     const storeTargetsByPromotion = new Map<string, any>();
     const storeTargetsByStore = new Map<string, any>();
     const monthlyStoreTargetsByStore = new Map<string, any>();
@@ -1524,14 +1707,14 @@ export async function getAdminSalarySummaryReportAction(params?: {
 
     const { data: storeAccounts } = await supabase
       .from("pg_stores")
-      .select("store_code, account");
+      .select("store_code, account, company_tag");
     const storeAccountLookup = new Map<string, string>();
+    const storeCompanyTagLookup = new Map<string, string>();
     for (const store of storeAccounts || []) {
       if (store.store_code == null) continue;
-      storeAccountLookup.set(
-        String(store.store_code).trim(),
-        store.account || "",
-      );
+      const storeCode = String(store.store_code).trim();
+      storeAccountLookup.set(storeCode, store.account || "");
+      storeCompanyTagLookup.set(storeCode, store.company_tag || "");
     }
 
     const userSummaryMap = new Map<number, any>();
@@ -1665,13 +1848,24 @@ export async function getAdminSalarySummaryReportAction(params?: {
             ? candidatePromo
             : null;
 
-      const storeTarget =
+      const scopedTarget = findApplicableTarget(
+        scopedTargetRows || [],
+        {
+          user_id: uId,
+          store_code: storeKey,
+          account: storeAccountLookup.get(storeKey),
+          company_tag: storeCompanyTagLookup.get(storeKey),
+        },
+        promotion?.id || rep.promotion_id,
+      );
+      const legacyStoreTarget =
         (promotion?.id
           ? storeTargetsByPromotion.get(`${storeKey}:${promotion.id}`)
           : null) ||
         (!promotion ? linkedStoreTarget : null) ||
         (storeKey ? monthlyStoreTargetsByStore.get(storeKey) : null) ||
         null;
+      const storeTarget = scopedTarget || legacyStoreTarget;
       const rules =
         promotion?.commission_rules || rep.promotion_commission_rules;
       const promotionItems = Array.isArray(promotion?.items)
@@ -1703,8 +1897,9 @@ export async function getAdminSalarySummaryReportAction(params?: {
       const storeTargetPacks = storeTarget
         ? getStoreTargetPacks(storeTarget)
         : 0;
-      const targetBaseQty =
-        staffGroup === "BA"
+      const targetBaseQty = scopedTarget
+        ? storeTargetPacks
+        : staffGroup === "BA"
           ? promotionTargetQty || storeTargetPacks || snapshotTargetQty
           : storeTargetPacks || promotionTargetQty || snapshotTargetQty;
       const targetQty = targetBaseQty;
@@ -1748,45 +1943,16 @@ export async function getAdminSalarySummaryReportAction(params?: {
         }
         if (calculationPeriod === "MONTHLY") {
           const monthKey = dateKey.slice(0, 7);
-          const daysInMonth = getDaysInMonthFromDateStr(
-            /^\d{4}-\d{2}$/.test(monthKey) ? `${monthKey}-01` : dateKey,
+          const effectivePromoId = String(
+            promotion?.id ||
+              rep.promotion_id ||
+              storeTarget?.promotion_id ||
+              "standard-monthly",
           );
-          const effectivePromoId = promotion?.id
-            ? String(promotion.id)
-            : `store-monthly:${storeKey || "default"}`;
-          const targetScopeType =
-            staffGroup === "BA" || promotion?.target_type === "COMPANY_TAG"
-              ? "ACCOUNT"
-              : staffGroup === "PG" ||
-                  promotion?.target_type === "STORE_CODE" ||
-                  storeTargetPacks > 0
-                ? "STORE"
-                : "ALL";
-          const targetScopeValue =
-            targetScopeType === "STORE"
-              ? String(
-                  storeTargetPacks > 0
-                    ? rep.store_code
-                    : promotion?.target_value || storeKey,
-                ).trim()
-              : targetScopeType === "ACCOUNT"
-                ? String(promotion?.target_value || "")
-                    .trim()
-                    .toLowerCase()
-                : "ALL";
-          const workedDays =
-            targetScopeType === "STORE"
-              ? userGroup.workDaysByStoreMonth.get(
-                  `${targetScopeValue}:${monthKey}`,
-                ) || 0
-              : targetScopeType === "ACCOUNT"
-                ? userGroup.workDaysByAccountMonth.get(
-                    `${targetScopeValue}:${monthKey}`,
-                  ) || 0
-                : userGroup.workDaysByMonth.get(monthKey) || 0;
-          const dayShare = Math.min(workedDays / daysInMonth, 1);
-          const proratedTargetQty = targetBaseQty * dayShare;
-          if (proratedTargetQty <= 0) return;
+          const targetScopeType = "EMPLOYEE";
+          const targetScopeValue = String(uId);
+          const dayShare = 1;
+          if (targetBaseQty <= 0) return;
           userGroup.monthlyCampaignDates.add(dateKey);
           const effectiveRules = prepareMonthlyRules(
             rules,
@@ -1801,12 +1967,32 @@ export async function getAdminSalarySummaryReportAction(params?: {
             monthKey,
             targetScopeType,
             targetScopeValue,
+            targetScopeKeys: new Set<string>(),
             creditedSales: 0,
-            targetQty: proratedTargetQty,
+            targetQty: 0,
             rules: effectiveRules,
             lastDateKey: dateKey,
           };
           currentPerformance.creditedSales += creditedSales;
+          const targetSource = scopedTarget || legacyStoreTarget;
+          const targetScopeTypeForDedup =
+            normalizeTargetScopeType(
+              targetSource?.scope_type ?? targetSource?.target_scope_type,
+            ) || (targetSource?.store_code ? "STORE_CODE" : null);
+          const targetScopeValueForDedup = String(
+            targetSource?.scope_value ??
+              targetSource?.target_scope_value ??
+              targetSource?.store_code ??
+              "",
+          );
+          const targetScopeKey =
+            targetScopeTypeForDedup && targetScopeValueForDedup
+              ? `${targetScopeTypeForDedup}:${targetScopeValueForDedup}`
+              : "PROMOTION";
+          if (!currentPerformance.targetScopeKeys.has(targetScopeKey)) {
+            currentPerformance.targetQty += targetBaseQty;
+            currentPerformance.targetScopeKeys.add(targetScopeKey);
+          }
           if (dateKey > currentPerformance.lastDateKey) {
             currentPerformance.lastDateKey = dateKey;
           }
@@ -3067,10 +3253,10 @@ export async function getCustomerFullActivityReport() {
     const profileQueries = [
       supabase
         .from("user_profiles")
-        .select("id, display_name, username, employee_id"),
+        .select("id, display_name, username, employee_id, company_tag"),
       supabase
         .from("profiles")
-        .select("id, display_name, username, employee_id"),
+        .select("id, display_name, username, employee_id, company_tag"),
     ];
 
     const [userProfilesRes, profilesRes] = await Promise.all(profileQueries);
@@ -3113,15 +3299,19 @@ export async function getCustomerFullActivityReport() {
     }
 
     const storeQueries = [
-      supabase.from("pg_stores").select("store_code, store_name, account"),
+      supabase
+        .from("pg_stores")
+        .select("store_code, store_name, account, company_tag"),
       supabase.from("store_targets").select("*"),
+      supabase.from("performance_targets").select("*"),
       supabase
         .from("promotions")
         .select("*, items:promotion_items(*, products(barcode, descriptions))"),
     ];
 
-    const [storesRes, targetsRes, promotionsRes] =
+    const [storesRes, targetsRes, scopedTargetsRes, promotionsRes] =
       await Promise.all(storeQueries);
+    if (scopedTargetsRes.error) throw scopedTargetsRes.error;
     const promotionList = (promotionsRes.data || []) as any[];
     const summarizePromotion = (promo: any) => {
       const ourItems = (promo?.items || []).filter(
@@ -3181,6 +3371,7 @@ export async function getCustomerFullActivityReport() {
         store_code: item.store_code,
         store_name: item.store_name || existing?.store_name || "",
         account: item.account || existing?.account || "",
+        company_tag: item.company_tag || existing?.company_tag || "",
       });
     }
 
@@ -3338,9 +3529,21 @@ export async function getCustomerFullActivityReport() {
         10,
       );
       const storeTargetKey = String(resolvedStoreCode).trim();
-      const hasStoreTarget =
+      const hasLegacyStoreTarget =
         (targetLookup.get(storeTargetKey) ?? 0) > 0 ||
         (targetRevenueLookup.get(storeTargetKey) ?? 0) > 0;
+      const resolvedStore = storeLookup.get(storeTargetKey);
+      const scopedTarget = findApplicableTarget(
+        (scopedTargetsRes.data || []) as any[],
+        {
+          user_id: userId,
+          store_code: resolvedStoreCode,
+          account: resolvedStoreAccount || resolvedStore?.account,
+          company_tag:
+            resolvedStore?.company_tag || profileMatch?.company_tag,
+        },
+        row.promotion_id,
+      );
       const withinPromotionDates = (promo: any) =>
         Boolean(
           promo &&
@@ -3356,7 +3559,9 @@ export async function getCustomerFullActivityReport() {
           row.promotion_id != null &&
           String(promo.id) === String(row.promotion_id),
       );
-      const linkedPromotionId = targetPromotionIdLookup.get(storeTargetKey);
+      const linkedPromotionId =
+        String(scopedTarget?.promotion_id || "") ||
+        targetPromotionIdLookup.get(storeTargetKey);
       const linkedPromotion = promotionList.find(
         (promo) =>
           linkedPromotionId != null && String(promo.id) === linkedPromotionId,
@@ -3394,6 +3599,16 @@ export async function getCustomerFullActivityReport() {
       const promotionTarget = matchedPromotion
         ? summarizePromotion(matchedPromotion)
         : null;
+      const scopedTargetRevenue =
+        Array.isArray(scopedTarget?.product_targets) &&
+        scopedTarget.product_targets.length > 0
+          ? scopedTarget.product_targets.reduce(
+              (sum: number, product: any) =>
+                sum +
+                Number(product.target || 0) * Number(product.price || 0),
+              0,
+            )
+          : Number(scopedTarget?.target_revenue || 0);
 
       return {
         ...row,
@@ -3414,17 +3629,24 @@ export async function getCustomerFullActivityReport() {
         compKleenex: competitorPrices.kleenex_silky_4,
         compPaseo: competitorPrices.scott_safesoft_4,
         targetPacks: Number(
-          (hasStoreTarget ? targetLookup.get(storeTargetKey) : undefined) ??
+          (scopedTarget
+            ? getStoreTargetPacks(scopedTarget)
+            : hasLegacyStoreTarget
+              ? targetLookup.get(storeTargetKey)
+              : undefined) ??
             promotionTarget?.packs ??
             row.target_packs ??
             row.target ??
             0,
         ),
         feedback: row.feedback_store ?? row.feedback ?? "",
-        targetRevenue: hasStoreTarget
-          ? (targetRevenueLookup.get(storeTargetKey) ?? 0)
-          : (promotionTarget?.revenue ?? 0),
+        targetRevenue: scopedTarget
+          ? scopedTargetRevenue
+          : hasLegacyStoreTarget
+            ? (targetRevenueLookup.get(storeTargetKey) ?? 0)
+            : (promotionTarget?.revenue ?? 0),
         targetPromotionName:
+          scopedTarget?.promotion_name ||
           targetPromotionLookup.get(storeTargetKey) ||
           promotionTarget?.name ||
           "",

@@ -19,6 +19,7 @@ import {
   PromotionItem,
   Product,
 } from "./actions";
+import { listManagedUsersAction } from "@/app/admin/users/actions";
 
 interface ExtendedPromotionItem extends PromotionItem {
   company?: string;
@@ -32,6 +33,15 @@ interface StoreItem {
   store_code: string;
   account?: string;
   company_tag?: string;
+}
+
+interface PromotionEmployee {
+  id: number;
+  employee_id?: string | null;
+  display_name?: string | null;
+  username?: string | null;
+  company_tag?: string | null;
+  is_active?: boolean;
 }
 
 const DEFAULT_COMMISSION_RULES: PromotionCommissionRules = {
@@ -56,8 +66,8 @@ export default function PromotionsAdminPage() {
 
   // Form States
   const [targetType, setTargetType] = useState<
-    "COMPANY_TAG" | "STORE_CODE" | "ALL"
-  >("COMPANY_TAG");
+    "ACCOUNT" | "COMPANY_TAG" | "STORE_CODE" | "EMPLOYEE" | "ALL"
+  >("ACCOUNT");
   const [targetValue, setTargetValue] = useState("");
   const [selectedStoreName, setSelectedStoreName] = useState("");
   const [campaignTitle, setCampaignTitle] = useState("");
@@ -81,6 +91,7 @@ export default function PromotionsAdminPage() {
   // Master Data States
   const [stores, setStores] = useState<StoreItem[]>([]);
   const [companies, setCompanies] = useState<string[]>([]);
+  const [employees, setEmployees] = useState<PromotionEmployee[]>([]);
 
   // Cascading Options Per Item Row Index
   const [rowCategories, setRowCategories] = useState<{
@@ -96,14 +107,27 @@ export default function PromotionsAdminPage() {
   }, []);
 
   const fetchMasterData = async () => {
-    const storeRes = await getStoresAction();
+    const [storeRes, companyRes, employeesRes] = await Promise.all([
+      getStoresAction(),
+      getCompaniesAction(),
+      listManagedUsersAction(),
+    ]);
     if (storeRes.success && storeRes.stores) {
       setStores(storeRes.stores);
     }
-
-    const companyRes = await getCompaniesAction();
     if (companyRes.success && companyRes.companies) {
       setCompanies(companyRes.companies);
+    }
+    if (employeesRes.success) {
+      setEmployees(
+        employeesRes.users.filter((employee) => {
+          const group = String(employee.company_tag || "").toUpperCase();
+          return (
+            employee.is_active &&
+            (group.startsWith("PG") || group.startsWith("BA"))
+          );
+        }),
+      );
     }
   };
 
@@ -214,11 +238,14 @@ export default function PromotionsAdminPage() {
   const handleEdit = (promo: PromotionConfig) => {
     window.scrollTo({ top: 0, behavior: "smooth" });
     setEditingId(promo.id);
-    const type = promo.target_type || "COMPANY_TAG";
+    const type =
+      promo.target_type === "COMPANY_TAG"
+        ? "ACCOUNT"
+        : promo.target_type || "ACCOUNT";
     setTargetType(type);
     const savedValue = promo.target_value || "";
     const matchedAccount =
-      type === "COMPANY_TAG"
+      type === "ACCOUNT"
         ? stores.find(
             (s) =>
               String(s.account || "")
@@ -269,11 +296,14 @@ export default function PromotionsAdminPage() {
   const handleClonePromotion = (promo: PromotionConfig) => {
     window.scrollTo({ top: 0, behavior: "smooth" });
     setEditingId(null);
-    const type = promo.target_type || "COMPANY_TAG";
+    const type =
+      promo.target_type === "COMPANY_TAG"
+        ? "ACCOUNT"
+        : promo.target_type || "ACCOUNT";
     setTargetType(type);
     const savedValue = promo.target_value || "";
     const matchedAccount =
-      type === "COMPANY_TAG"
+      type === "ACCOUNT"
         ? stores.find(
             (s) =>
               String(s.account || "")
@@ -324,7 +354,7 @@ export default function PromotionsAdminPage() {
 
   const handleResetForm = () => {
     setEditingId(null);
-    setTargetType("COMPANY_TAG");
+    setTargetType("ACCOUNT");
     setTargetValue("");
     setSelectedStoreName("");
     setCampaignTitle("");
@@ -476,38 +506,18 @@ export default function PromotionsAdminPage() {
       return;
     }
 
-    if (
-      staffGroup === "PG" &&
-      (targetType !== "STORE_CODE" || calculationPeriod !== "DAILY")
-    ) {
-      setTargetType("STORE_CODE");
-      setCalculationPeriod("DAILY");
+    if (targetType !== "ALL" && !targetValue.trim()) {
+      Swal.fire(
+        "แจ้งเตือน",
+        "กรุณาเลือกพนักงาน สาขา หรือ Account ที่ต้องการกำหนดโปรโมชั่น",
+        "warning",
+      );
+      return;
     }
-    if (
-      staffGroup === "BA" &&
-      (targetType !== "COMPANY_TAG" || calculationPeriod !== "MONTHLY")
-    ) {
-      setTargetType("COMPANY_TAG");
-      setCalculationPeriod("MONTHLY");
-    }
-
-    const enforcedTargetType =
-      staffGroup === "PG"
-        ? "STORE_CODE"
-        : staffGroup === "BA"
-          ? "COMPANY_TAG"
-          : targetType;
-
-    const enforcedCalculationPeriod =
-      staffGroup === "PG"
-        ? "DAILY"
-        : staffGroup === "BA"
-          ? "MONTHLY"
-          : calculationPeriod;
 
     const payload = {
       id: editingId ? Number(editingId) : undefined,
-      target_type: enforcedTargetType,
+      target_type: targetType === "COMPANY_TAG" ? "ACCOUNT" : targetType,
       target_value: targetValue,
       campaign_title: campaignTitle,
       start_date: startDate || null,
@@ -613,11 +623,13 @@ export default function PromotionsAdminPage() {
               onChange={(event) => {
                 const next = event.target.value as "ALL" | "PG" | "BA";
                 setStaffGroup(next);
+                setTargetValue("");
+                setSelectedStoreName("");
                 if (next === "PG") {
                   setTargetType("STORE_CODE");
                   setCalculationPeriod("DAILY");
                 } else if (next === "BA") {
-                  setTargetType("COMPANY_TAG");
+                  setTargetType("ACCOUNT");
                   setCalculationPeriod("MONTHLY");
                 }
               }}
@@ -643,8 +655,9 @@ export default function PromotionsAdminPage() {
               }}
               className="w-full border rounded-lg p-2 text-xs font-bold bg-slate-50"
             >
-              <option value="COMPANY_TAG">Account (pg_stores.account)</option>
+              <option value="EMPLOYEE">ระบุพนักงาน</option>
               <option value="STORE_CODE">ระบุรายสาขา (store_code)</option>
+              <option value="ACCOUNT">ระบุ Account</option>
               <option value="ALL">ทุกสาขา (All)</option>
             </select>
           </div>
@@ -669,7 +682,7 @@ export default function PromotionsAdminPage() {
             </div>
           )}
 
-          {targetType === "COMPANY_TAG" && (
+          {targetType === "ACCOUNT" && (
             <div>
               <label className="text-xs font-bold text-slate-600 block mb-1">
                 เลือก Account
@@ -695,6 +708,37 @@ export default function PromotionsAdminPage() {
                   .map((tag) => (
                     <option key={tag} value={tag}>
                       {tag}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
+
+          {targetType === "EMPLOYEE" && (
+            <div>
+              <label className="text-xs font-bold text-slate-600 block mb-1">
+                เลือกพนักงาน
+              </label>
+              <select
+                value={targetValue}
+                onChange={(event) => setTargetValue(event.target.value)}
+                className="w-full border rounded-lg p-2 text-xs font-bold bg-white"
+                required
+              >
+                <option value="">-- เลือกพนักงาน --</option>
+                {employees
+                  .filter((employee) => {
+                    const group = String(employee.company_tag || "").toUpperCase();
+                    return (
+                      staffGroup === "ALL" ||
+                      (staffGroup === "PG" && group.startsWith("PG")) ||
+                      (staffGroup === "BA" && group.startsWith("BA"))
+                    );
+                  })
+                  .map((employee) => (
+                    <option key={employee.id} value={employee.id}>
+                      {employee.display_name || employee.username || employee.id}
+                      {employee.employee_id ? ` (${employee.employee_id})` : ""}
                     </option>
                   ))}
               </select>
@@ -866,7 +910,7 @@ export default function PromotionsAdminPage() {
               รอบคำนวณ Target และคอมมิชชั่น
             </h3>
             <p className="mt-1 text-[10px] text-slate-600">
-              รายเดือนรวมยอดและ Target ตั้งแต่วันที่ 1 ถึง 30
+              รายเดือนรวมยอดและ Target ตลอดเดือนปฏิทิน
               ก่อนคำนวณคอมมิชชั่น
             </p>
           </div>
@@ -885,7 +929,7 @@ export default function PromotionsAdminPage() {
               aria-pressed={calculationPeriod === "MONTHLY"}
               className={`rounded-md border px-3 py-2 text-xs font-bold ${calculationPeriod === "MONTHLY" ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 bg-white text-slate-700"}`}
             >
-              รายเดือน (วันที่ 1–30)
+              รายเดือน (ตามเดือนปฏิทิน)
             </button>
           </div>
           <p className="text-[10px] text-slate-600">

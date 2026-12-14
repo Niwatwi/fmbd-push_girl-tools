@@ -231,9 +231,13 @@ export default function PromotionsBriefPage() {
                       <p className="mt-1 text-[10px] font-bold text-slate-600">
                         {campaign.target_type === "STORE_CODE"
                           ? `สาขา ${campaign.target_value}`
-                          : campaign.target_type === "COMPANY_TAG"
+                          : ["ACCOUNT", "COMPANY_TAG"].includes(
+                                campaign.target_type,
+                              )
                             ? `Account ${campaign.target_value}`
-                            : "ทุก Account"}
+                            : campaign.target_type === "EMPLOYEE"
+                              ? `พนักงาน ID ${campaign.target_value}`
+                              : "ทุกสาขา / Account"}
                         {` · ${campaign.staff_group === "ALL" ? "BA และ PG" : campaign.staff_group || "BA และ PG"}`}
                       </p>
                     </div>

@@ -1507,7 +1507,7 @@ export default function DailyReportPage() {
         {activePromotion && (
           <details
             className={`group p-4 rounded-xl border text-left text-xs ${
-              activePromotion.target_type === "COMPANY_TAG"
+              ["ACCOUNT", "COMPANY_TAG"].includes(activePromotion.target_type)
                 ? "bg-amber-50 border-amber-200"
                 : "bg-orange-50 border-orange-200"
             }`}
@@ -1516,7 +1516,9 @@ export default function DailyReportPage() {
               <Tag
                 size={14}
                 className={
-                  activePromotion.target_type === "COMPANY_TAG"
+                  ["ACCOUNT", "COMPANY_TAG"].includes(
+                    activePromotion.target_type,
+                  )
                     ? "text-amber-600"
                     : "text-orange-600"
                 }
@@ -1539,7 +1541,9 @@ export default function DailyReportPage() {
                   <li key={idx} className="flex items-start gap-1">
                     <span
                       className={
-                        activePromotion.target_type === "COMPANY_TAG"
+                        ["ACCOUNT", "COMPANY_TAG"].includes(
+                          activePromotion.target_type,
+                        )
                           ? "text-amber-600"
                           : "text-orange-600"
                       }

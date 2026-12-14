@@ -33,7 +33,7 @@ export function matchesPromotionStoreTarget(
     return targetValue === normalize(store.store_code);
   }
 
-  if (targetType === "COMPANY_TAG") {
+  if (targetType === "COMPANY_TAG" || targetType === "ACCOUNT") {
     return [store.account, store.company_tag].some(
       (value) => normalize(value) === targetValue,
     );

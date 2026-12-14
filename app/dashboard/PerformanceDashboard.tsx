@@ -29,6 +29,7 @@ import {
   getUserDashboardHistoryAction,
 } from "./actions";
 import { calculateSalesRevenue } from "@/utils/sales-revenue";
+import { findApplicableTarget } from "@/utils/target-scope";
 
 type Product = {
   barcode: string | null;
@@ -63,7 +64,9 @@ type Store = {
   company_tag: string | null;
 };
 type StoreTarget = {
-  store_code: string;
+  scope_type: "EMPLOYEE" | "STORE_CODE" | "ACCOUNT";
+  scope_value: string;
+  scope_label: string;
   promotion_id: string | number | null;
   calculation_period: string | null;
   target_packs: number;
@@ -405,7 +408,17 @@ export default function PerformanceDashboard({
     let dailyTarget = 0;
     let hasDailyTarget = false;
     let cumulativeDailyTarget = 0;
-    const monthlyTargets = new Map<string, number>();
+    const monthlyTargets = new Map<string, Map<string, number>>();
+    const totalMonthlyTarget = () =>
+      Array.from(monthlyTargets.values()).reduce(
+        (sum, targetsByScope) =>
+          sum +
+          Array.from(targetsByScope.values()).reduce(
+            (scopeSum, value) => scopeSum + value,
+            0,
+          ),
+        0,
+      );
     const daily = new Map<
       string,
       {
@@ -441,11 +454,19 @@ export default function PerformanceDashboard({
       const reportSales = sales(report);
       const reportTarget = target(report);
       const campaign = promotions.get(String(report.promotion_id || ""));
-      const storeTarget = history.storeTargets.find(
-        (item) =>
-          item.promotion_id != null &&
-          String(item.store_code) === String(report.store_code) &&
-          String(item.promotion_id) === String(report.promotion_id),
+      const reportStore = stores.get(String(report.store_code));
+      const storeTarget = findApplicableTarget(
+        history.storeTargets,
+        {
+          user_id: userId,
+          store_code: report.store_code,
+          account: reportStore?.account,
+          company_tag: reportStore?.company_tag,
+        },
+        report.promotion_id,
+      );
+      const effectiveTarget = Number(
+        storeTarget?.target_packs ?? reportTarget,
       );
       const period =
         storeTarget?.calculation_period ||
@@ -453,20 +474,19 @@ export default function PerformanceDashboard({
         "DAILY";
       cumulativeSales += reportSales;
       if (period === "MONTHLY") {
-        const monthlyTarget =
-          Number(storeTarget?.target_packs || 0) || reportTarget;
-        if (monthlyTarget > 0)
-          monthlyTargets.set(
-            `${report.store_code}:${report.promotion_id}:${reportDay.slice(0, 7)}`,
-            monthlyTarget,
-          );
-      } else if (reportTarget > 0) {
-        cumulativeDailyTarget += reportTarget;
+        if (effectiveTarget > 0) {
+          const monthlyKey = `${userId}:${report.promotion_id}:${reportDay.slice(0, 7)}`;
+          const targetScopeKey = storeTarget
+            ? `${storeTarget.scope_type}:${storeTarget.scope_value}`
+            : "PROMOTION";
+          const targetsByScope = monthlyTargets.get(monthlyKey) || new Map();
+          targetsByScope.set(targetScopeKey, effectiveTarget);
+          monthlyTargets.set(monthlyKey, targetsByScope);
+        }
+      } else if (effectiveTarget > 0) {
+        cumulativeDailyTarget += effectiveTarget;
       }
-      const monthlyTotal = Array.from(monthlyTargets.values()).reduce(
-        (sum, value) => sum + value,
-        0,
-      );
+      const monthlyTotal = totalMonthlyTarget();
       const point = daily.get(reportDay) || {
         date: reportDay,
         sales: 0,
@@ -477,14 +497,14 @@ export default function PerformanceDashboard({
         cumulativeTarget: 0,
       };
       point.sales += reportSales;
-      if (period !== "MONTHLY") point.target += reportTarget;
+      if (period !== "MONTHLY") point.target += effectiveTarget;
       point.cumulativeSales = cumulativeSales;
       point.cumulativeTarget = cumulativeDailyTarget + monthlyTotal;
       daily.set(reportDay, point);
       if (reportDay === date) {
         dailySales += reportSales;
-        if (period !== "MONTHLY" && reportTarget > 0) {
-          dailyTarget += reportTarget;
+        if (period !== "MONTHLY" && effectiveTarget > 0) {
+          dailyTarget += effectiveTarget;
           hasDailyTarget = true;
         }
       }
@@ -540,12 +560,7 @@ export default function PerformanceDashboard({
         revenue += amount;
       }
     }
-    const cumulativeTarget =
-      cumulativeDailyTarget +
-      Array.from(monthlyTargets.values()).reduce(
-        (sum, value) => sum + value,
-        0,
-      );
+    const cumulativeTarget = cumulativeDailyTarget + totalMonthlyTarget();
     const series = Array.from(productNames.entries()).map(
       ([key, label], index) => ({
         key,

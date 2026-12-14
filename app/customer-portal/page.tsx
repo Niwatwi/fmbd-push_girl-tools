@@ -1524,7 +1524,9 @@ export default function CustomerReportPortal() {
 
   const accountOptions = useMemo(() => {
     if (
-      selectedCampaign?.target_type === "COMPANY_TAG" &&
+      ["ACCOUNT", "COMPANY_TAG"].includes(
+        selectedCampaign?.target_type || "",
+      ) &&
       selectedCampaign.target_value
     ) {
       return [getAccountName("", "", String(selectedCampaign.target_value))];

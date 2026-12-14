@@ -4,7 +4,6 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   Target,
-  Store,
   Save,
   Edit3,
   PlusCircle,
@@ -28,9 +27,11 @@ import {
   getAvailableStores,
   deleteStoreTargetAction,
   getProducts,
+  getTargetEmployeesAction,
 } from "@/app/dashboard/actions";
 import { getAllPromotionsAction } from "@/app/admin/promotions/actions";
-import { matchesPromotionStoreTarget } from "@/utils/promotion-matching";
+import { matchesPromotionTarget } from "@/utils/target-scope";
+import { matchesPromotionStaffGroup } from "@/utils/promotion-matching";
 import { useRouter } from "next/navigation";
 
 // 🔍 Helper เช็คว่าเป็น BigC หรือไม่
@@ -47,7 +48,12 @@ const checkIsBigC = (code: string = "", name: string = "") => {
 // โปรโมชันที่ใช้กับร้านนี้: เปิดใช้งาน ตรงเป้าหมาย (ALL / รายสาขา / Account) และอิงตามวันที่ที่เลือก (หรือทั้งหมดเมื่อเปิดโหมดย้อนหลัง)
 const isPromotionApplicable = (
   promo: any,
-  store?: any,
+  context: {
+    user_id?: unknown;
+    store_code?: unknown;
+    account?: unknown;
+    company_tag?: unknown;
+  },
   options?: { includeExpired?: boolean; refDate?: string },
 ) => {
   if (!promo?.is_active) return false;
@@ -76,13 +82,27 @@ const isPromotionApplicable = (
     }
   }
 
-  return matchesPromotionStoreTarget(promo, store);
+  if (
+    String(context.user_id || "") &&
+    !matchesPromotionStaffGroup(promo, context.company_tag)
+  ) {
+    return false;
+  }
+  if (
+    String(context.user_id || "") &&
+    String(promo.target_type || "").toUpperCase() !== "EMPLOYEE" &&
+    String(promo.target_type || "").toUpperCase() !== "USER_ID"
+  ) {
+    return true;
+  }
+  return matchesPromotionTarget(promo, context);
 };
 
 export default function AdminTargetManagement() {
   const router = useRouter();
   const [targetsList, setTargetsList] = useState<any[]>([]);
   const [masterStores, setMasterStores] = useState<any[]>([]);
+  const [targetEmployees, setTargetEmployees] = useState<any[]>([]);
   const [promotions, setPromotions] = useState<any[]>([]);
   const [productsList, setProductsList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -99,6 +119,10 @@ export default function AdminTargetManagement() {
   // States หลัก
   const [storeCode, setStoreCode] = useState("");
   const [storeName, setStoreName] = useState("");
+  const [scopeType, setScopeType] = useState<
+    "STORE_CODE" | "ACCOUNT" | "EMPLOYEE"
+  >("STORE_CODE");
+  const [scopeValue, setScopeValue] = useState("");
   const [promotionId, setPromotionId] = useState("");
   const [promotionName, setPromotionName] = useState("");
   const [targetPeriod, setTargetPeriod] = useState<"DAILY" | "MONTHLY">(
@@ -151,12 +175,19 @@ export default function AdminTargetManagement() {
     setLoading(true);
     setLoadError("");
     try {
-      const [storesRes, targetsRes, productsRes, promotionsRes] =
+      const [
+        storesRes,
+        targetsRes,
+        productsRes,
+        promotionsRes,
+        employeesRes,
+      ] =
         await Promise.all([
           getAvailableStores(),
           getStoreTargets(),
           getProducts(),
           getAllPromotionsAction(),
+          getTargetEmployeesAction(),
         ]);
 
       if (!storesRes.success)
@@ -169,11 +200,14 @@ export default function AdminTargetManagement() {
         throw new Error(
           promotionsRes.message || "โหลดข้อมูลรอบโปรโมชั่นไม่สำเร็จ",
         );
+      if (!employeesRes.success)
+        throw new Error(employeesRes.message || "โหลดรายชื่อพนักงานไม่สำเร็จ");
 
       setMasterStores(storesRes.data || []);
       setTargetsList(targetsRes.data || []);
       setProductsList(productsRes.data || []);
       setPromotions(promotionsRes.promotions || []);
+      setTargetEmployees(employeesRes.data || []);
     } catch (error) {
       console.error("Error loading page data:", error);
       setLoadError(
@@ -188,14 +222,86 @@ export default function AdminTargetManagement() {
     initPageData();
   }, []);
 
+  const getScopeContext = (
+    type: "STORE_CODE" | "ACCOUNT" | "EMPLOYEE" = scopeType,
+    value = scopeValue,
+  ) => {
+    if (type === "EMPLOYEE") {
+      const employee = targetEmployees.find(
+        (item) => String(item.id) === String(value),
+      );
+      return { user_id: value, company_tag: employee?.company_tag };
+    }
+    if (type === "ACCOUNT") return { account: value };
+    const store = masterStores.find((item) => item.store_code === value);
+    return {
+      store_code: value,
+      account: store?.account,
+      company_tag: store?.company_tag,
+    };
+  };
+
+  const handleScopeTypeChange = (
+    nextType: "STORE_CODE" | "ACCOUNT" | "EMPLOYEE",
+  ) => {
+    setScopeType(nextType);
+    setScopeValue("");
+    setStoreCode("");
+    setStoreName("");
+    setPromotionId("");
+    setPromotionName("");
+    setTargetPeriod("DAILY");
+  };
+
+  const handleScopeValueChange = (value: string) => {
+    setScopeValue(value);
+    if (scopeType === "STORE_CODE") {
+      handleStoreChange(value);
+      return;
+    }
+
+    setStoreCode("");
+    const selected =
+      scopeType === "EMPLOYEE"
+        ? targetEmployees.find((employee) => String(employee.id) === value)
+        : null;
+    const label =
+      scopeType === "EMPLOYEE"
+        ? selected?.display_name || selected?.username || value
+        : value;
+    setStoreName(label);
+    const context =
+      scopeType === "EMPLOYEE"
+        ? {
+            user_id: value,
+            company_tag: selected?.company_tag,
+          }
+        : { account: value };
+    const stillApplicable = promotions.some(
+      (promotion) =>
+        String(promotion.id) === String(promotionId) &&
+        isPromotionApplicable(promotion, context),
+    );
+    if (!stillApplicable) {
+      setPromotionId("");
+      setPromotionName("");
+      setTargetPeriod("DAILY");
+    }
+  };
+
   const handleStoreChange = (selectedCode: string) => {
+    setScopeValue(selectedCode);
     setStoreCode(selectedCode);
     const foundStore = masterStores.find((s) => s.store_code === selectedCode);
     setStoreName(foundStore ? foundStore.store_name : "");
     const stillApplicable = promotions.some(
       (p) =>
         String(p.id) === String(promotionId) &&
-        isPromotionApplicable(p, foundStore),
+        isPromotionApplicable(p, {
+          store_code: selectedCode,
+          account: foundStore?.account,
+          company_tag: foundStore?.company_tag,
+        }),
     );
     if (!stillApplicable) {
       setPromotionId("");
@@ -292,8 +398,16 @@ export default function AdminTargetManagement() {
   const handleEditClick = (item: any) => {
     setIsEditing(true);
     setEditId(item.id || null);
-    setStoreCode(item.store_code || "");
-    setStoreName(item.store_name || "");
+    const itemScopeType =
+      (item.scope_type as "STORE_CODE" | "ACCOUNT" | "EMPLOYEE") ||
+      "STORE_CODE";
+    const itemScopeValue = String(
+      item.scope_value || item.store_code || "",
+    );
+    setScopeType(itemScopeType);
+    setScopeValue(itemScopeValue);
+    setStoreCode(itemScopeType === "STORE_CODE" ? itemScopeValue : "");
+    setStoreName(item.scope_label || item.store_name || "");
     setPromotionId(item.promotion_id || "");
     setPromotionName(item.promotion_name || "");
     const linkedPromotion = promotions.find(
@@ -392,10 +506,13 @@ export default function AdminTargetManagement() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDeleteClick = async (code: string, name: string) => {
+  const handleDeleteClick = async (
+    targetId: number | string,
+    name: string,
+  ) => {
     const result = await Swal.fire({
       title: "ยืนยันการลบเป้าหมาย?",
-      text: `คุณต้องการลบเป้าหมายสาขา ${name} (${code}) ใช่หรือไม่?`,
+      text: `คุณต้องการลบเป้าหมายของ ${name} ใช่หรือไม่?`,
       icon: "warning",
       showCancelButton: true,
       confirmButtonColor: "#ef4444",
@@ -406,11 +523,11 @@ export default function AdminTargetManagement() {
 
     if (result.isConfirmed) {
       setLoading(true);
-      const res = await deleteStoreTargetAction(code);
+      const res = await deleteStoreTargetAction(targetId);
       if (res.success) {
         Swal.fire(
           "ลบสำเร็จ",
-          `ลบเป้าหมายสาขา ${name} เรียบร้อยแล้ว`,
+          `ลบเป้าหมายของ ${name} เรียบร้อยแล้ว`,
           "success",
         );
         initPageData();
@@ -426,6 +543,8 @@ export default function AdminTargetManagement() {
     setEditId(null);
     setStoreCode("");
     setStoreName("");
+    setScopeType("STORE_CODE");
+    setScopeValue("");
     setPromotionId("");
     setPromotionName("");
     setTargetPeriod("DAILY");
@@ -451,10 +570,10 @@ export default function AdminTargetManagement() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!storeCode) {
+    if (!scopeValue) {
       Swal.fire(
         "ข้อมูลไม่ครบ",
-        "กรุณาเลือกร้านค้าที่ต้องการตั้งเป้าหมายค่ะ",
+        "กรุณาเลือกพนักงาน สาขา หรือ Account ที่ต้องการตั้งเป้าหมาย",
         "warning",
       );
       return;
@@ -463,7 +582,10 @@ export default function AdminTargetManagement() {
     setIsSubmitting(true);
     const payload = {
       ...(editId ? { id: editId } : {}),
-      store_code: storeCode,
+      scope_type: scopeType,
+      scope_value: scopeValue,
+      scope_label: storeName,
+      store_code: scopeType === "STORE_CODE" ? storeCode : "",
       store_name: storeName,
       promotion_id: promotionId || null,
       promotion_name: promotionName || null,
@@ -485,13 +607,13 @@ export default function AdminTargetManagement() {
       })),
     };
 
-    const res = await saveStoreTargetAction(payload as any);
+    const res = await saveStoreTargetAction(payload);
     setIsSubmitting(false);
 
     if (res.success) {
       Swal.fire({
         title: "บันทึกสำเร็จ",
-        text: `ตั้งเป้าหมายและผูกสินค้าสำหรับสาขา ${storeName} เรียบร้อยแล้วค่ะ`,
+        text: `ตั้งเป้าหมายและผูกสินค้าสำหรับ ${storeName} เรียบร้อยแล้วค่ะ`,
         icon: "success",
         confirmButtonColor: "#1e3a8a",
       });
@@ -504,8 +626,12 @@ export default function AdminTargetManagement() {
 
   const filteredTargets = targetsList.filter(
     (item) =>
-      item.store_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.store_code?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      String(item.scope_label || item.store_name || "")
+        .toLowerCase()
+        .includes(searchTerm.toLowerCase()) ||
+      String(item.scope_value || item.store_code || "")
+        .toLowerCase()
+        .includes(searchTerm.toLowerCase()) ||
       item.promotion_name?.toLowerCase().includes(searchTerm.toLowerCase()),
   );
 
@@ -574,7 +700,7 @@ export default function AdminTargetManagement() {
               ) : (
                 <PlusCircle size={16} className="text-blue-600" />
               )}
-              {isEditing ? "แก้ไขเป้าหมายและสินค้า" : "ตั้งค่าเป้าหมายสาขาใหม่"}
+              {isEditing ? "แก้ไขเป้าหมายและสินค้า" : "ตั้งค่า Target ใหม่"}
             </h3>
             {isEditing && (
               <button
@@ -588,24 +714,39 @@ export default function AdminTargetManagement() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {/* เลือกร้านค้า */}
             <div className="space-y-1">
               <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">
-                1. เลือกร้านค้าปฏิบัติงาน
+                1. ขอบเขต Target
               </label>
-              <div className="relative">
-                <Store
-                  className="absolute left-3 top-2.5 text-slate-400"
-                  size={14}
-                />
+              <select
+                value={scopeType}
+                onChange={(event) =>
+                  handleScopeTypeChange(
+                    event.target.value as "STORE_CODE" | "ACCOUNT" | "EMPLOYEE",
+                  )
+                }
+                disabled={isEditing}
+                className="w-full px-3 py-2 border rounded-xl text-xs font-bold text-slate-800 bg-white disabled:bg-slate-50 disabled:text-slate-400"
+              >
+                <option value="EMPLOYEE">รายบุคคล</option>
+                <option value="STORE_CODE">รายสาขา</option>
+                <option value="ACCOUNT">ราย Account</option>
+              </select>
+            </div>
+
+            {scopeType === "STORE_CODE" && (
+              <div className="space-y-1">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">
+                  เลือกสาขา
+                </label>
                 <select
-                  value={storeCode}
-                  onChange={(e) => handleStoreChange(e.target.value)}
+                  value={scopeValue}
+                  onChange={(event) => handleScopeValueChange(event.target.value)}
                   disabled={isEditing}
-                  className="w-full pl-9 pr-3 py-2 border rounded-xl text-xs font-bold text-slate-800 bg-white focus:outline-hidden focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400"
                   required
+                  className="w-full px-3 py-2 border rounded-xl text-xs font-bold text-slate-800 bg-white disabled:bg-slate-50"
                 >
-                  <option value="">-- กรุณาเลือกร้านค้า --</option>
+                  <option value="">-- กรุณาเลือกสาขา --</option>
                   {masterStores.map((store) => (
                     <option key={store.id} value={store.store_code}>
                       {store.store_name} ({store.account || "-"})
@@ -613,7 +754,57 @@ export default function AdminTargetManagement() {
                   ))}
                 </select>
               </div>
-            </div>
+            )}
+
+            {scopeType === "ACCOUNT" && (
+              <div className="space-y-1">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">
+                  เลือก Account
+                </label>
+                <select
+                  value={scopeValue}
+                  onChange={(event) => handleScopeValueChange(event.target.value)}
+                  disabled={isEditing}
+                  required
+                  className="w-full px-3 py-2 border rounded-xl text-xs font-bold text-slate-800 bg-white disabled:bg-slate-50"
+                >
+                  <option value="">-- กรุณาเลือก Account --</option>
+                  {Array.from(
+                    new Set(masterStores.map((store) => store.account).filter(Boolean)),
+                  )
+                    .sort()
+                    .map((account) => (
+                      <option key={account} value={account}>
+                        {account}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
+            {scopeType === "EMPLOYEE" && (
+              <div className="space-y-1">
+                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block">
+                  เลือกพนักงาน PG/BA
+                </label>
+                <select
+                  value={scopeValue}
+                  onChange={(event) => handleScopeValueChange(event.target.value)}
+                  disabled={isEditing}
+                  required
+                  className="w-full px-3 py-2 border rounded-xl text-xs font-bold text-slate-800 bg-white disabled:bg-slate-50"
+                >
+                  <option value="">-- กรุณาเลือกพนักงาน --</option>
+                  {targetEmployees.map((employee) => (
+                    <option key={employee.id} value={employee.id}>
+                      {employee.display_name || employee.username || employee.id}
+                      {employee.employee_id ? ` (${employee.employee_id})` : ""}
+                      {employee.company_tag ? ` - ${employee.company_tag}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* เลือกรอบโปรโมชั่น */}
             <div className="space-y-1.5">
@@ -656,7 +847,7 @@ export default function AdminTargetManagement() {
                         String(p.id) === String(promotionId) ||
                         isPromotionApplicable(
                           p,
-                          masterStores.find((s) => s.store_code === storeCode),
+                          getScopeContext(),
                           {
                             includeExpired: includeExpiredPromotions,
                             refDate: referenceDate,
@@ -694,7 +885,7 @@ export default function AdminTargetManagement() {
                   aria-pressed={targetPeriod === "MONTHLY"}
                   className={`rounded-lg border px-3 py-2 text-xs font-bold ${targetPeriod === "MONTHLY" ? "border-blue-800 bg-blue-800 text-white" : "border-slate-300 bg-white text-slate-700"}`}
                 >
-                  รายเดือน (วันที่ 1–30)
+                  รายเดือน (เต็มเดือน)
                 </button>
               </div>
               <p className="text-[10px] text-slate-500">
@@ -704,9 +895,22 @@ export default function AdminTargetManagement() {
               </p>
             </div>
 
-            {storeCode && (
+            {scopeValue && (
               <div className="p-2.5 rounded-xl text-[11px] font-medium border transition-all">
-                {isBigC ? (
+                {scopeType === "EMPLOYEE" ? (
+                  <div className="bg-indigo-50 text-indigo-800 border-indigo-200 flex items-center gap-2 p-1.5 rounded-lg">
+                    <CheckCircle2
+                      size={16}
+                      className="text-indigo-600 shrink-0"
+                    />
+                    <div>
+                      <span className="font-bold block">
+                        Target รายบุคคล:
+                      </span>
+                      <span>รวมผลงานทุกสาขาและ Account ของเดือน</span>
+                    </div>
+                  </div>
+                ) : isBigC ? (
                   <div className="bg-emerald-50 text-emerald-800 border-emerald-200 flex items-center gap-2 p-1.5 rounded-lg">
                     <CheckCircle2
                       size={16}
@@ -934,7 +1138,9 @@ export default function AdminTargetManagement() {
                       <div className="grid grid-cols-2 gap-2 pt-1">
                         <div>
                           <label className="text-[9px] text-slate-500 block">
-                            เป้า (ชุด/วัน)
+                            {targetPeriod === "MONTHLY"
+                              ? "เป้า (ชุด/เดือน)"
+                              : "เป้า (ชุด/วัน)"}
                           </label>
                           <input
                             type="number"
@@ -981,7 +1187,7 @@ export default function AdminTargetManagement() {
                 <div className="flex items-center gap-1 text-amber-400 font-bold">
                   <DollarSign size={13} /> สรุปเป้าหมาย & รายได้น้องเชียร์
                 </div>
-                {storeCode && (
+                {scopeValue && scopeType !== "EMPLOYEE" && (
                   <span
                     className={`text-[9px] px-2 py-0.5 rounded-md font-bold uppercase ${
                       isBigC
@@ -1031,7 +1237,7 @@ export default function AdminTargetManagement() {
               )}
               {isEditing
                 ? "อัปเดตเป้าหมายและสินค้า"
-                : "บันทึกและเปิดใช้งานเป้าหมายสาขา"}
+                : "บันทึกและเปิดใช้งาน Target"}
             </button>
           </form>
         </div>
@@ -1084,13 +1290,13 @@ export default function AdminTargetManagement() {
               <div className="p-12 text-center text-xs text-slate-400 font-bold">
                 {searchTerm
                   ? "ไม่พบข้อมูลเป้าหมายที่ค้นหา"
-                  : "ยังไม่มีการกำหนดเป้าหมายสาขาใดๆ ในระบบ"}
+                  : "ยังไม่มีการกำหนด Target ในระบบ"}
               </div>
             ) : (
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-500 font-black uppercase tracking-wider border-b border-slate-100">
                   <tr>
-                    <th className="p-3 font-bold">สาขา / ธีมโปรโมชั่น</th>
+                    <th className="p-3 font-bold">ขอบเขต / ธีมโปรโมชั่น</th>
                     <th className="p-3 font-bold text-center">ประเภทเกณฑ์</th>
                     <th className="p-3 font-bold text-center">
                       เป้าหมาย (ชุด)
@@ -1105,8 +1311,8 @@ export default function AdminTargetManagement() {
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                   {filteredTargets.map((item) => {
                     const isRowBigC = checkIsBigC(
-                      item.store_code,
-                      item.store_name,
+                      item.scope_value || item.store_code,
+                      item.scope_label || item.store_name,
                     );
                     const rowPeriod =
                       item.calculation_period ||
@@ -1173,10 +1379,14 @@ export default function AdminTargetManagement() {
                       >
                         <td className="p-3">
                           <span className="font-bold text-slate-800 block">
-                            {item.store_name}
+                            {item.scope_label || item.store_name}
                           </span>
                           <span className="font-mono text-[10px] text-slate-400 block">
-                            รหัส: {item.store_code}
+                            {item.scope_type === "EMPLOYEE"
+                              ? "ขอบเขต: รายบุคคล"
+                              : item.scope_type === "ACCOUNT"
+                                ? `Account: ${item.scope_value}`
+                                : `รหัสสาขา: ${item.scope_value || item.store_code}`}
                           </span>
                           {item.promotion_name && (
                             <span className="inline-block mt-1 text-[10px] bg-purple-50 text-purple-700 px-2 py-0.5 rounded font-bold border border-purple-200">
@@ -1186,7 +1396,7 @@ export default function AdminTargetManagement() {
                           <span className="mt-1 block text-[10px] font-bold text-slate-500">
                             Target{" "}
                             {rowPeriod === "MONTHLY"
-                              ? "รายเดือน (1–30)"
+                              ? "รายเดือน (เต็มเดือน)"
                               : "รายวัน"}
                           </span>
                         </td>
@@ -1198,7 +1408,11 @@ export default function AdminTargetManagement() {
                                 : "bg-blue-50 text-blue-700 border-blue-200"
                             }`}
                           >
-                            {isRowBigC ? "BigC Rule" : "Tops Rule"}
+                            {item.scope_type === "EMPLOYEE"
+                              ? "Employee"
+                              : isRowBigC
+                                ? "BigC Rule"
+                                : "Tops Rule"}
                           </span>
                         </td>
                         <td className="p-3 text-center font-mono font-bold text-slate-700">
@@ -1222,8 +1436,8 @@ export default function AdminTargetManagement() {
                             <button
                               onClick={() =>
                                 handleDeleteClick(
-                                  item.store_code,
-                                  item.store_name,
+                                  item.id,
+                                  item.scope_label || item.store_name,
                                 )
                               }
                               className="p-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-100 font-bold transition cursor-pointer"

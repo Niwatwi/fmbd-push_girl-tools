@@ -2,6 +2,8 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { getUserSession, requireUserOrAdminSession } from "@/utils/auth";
+import { matchesPromotionStaffGroup } from "@/utils/promotion-matching";
+import { matchesPromotionTarget } from "@/utils/target-scope";
 
 const bucketName = "sales-pitch-videos";
 const allowedMimeTypes = ["video/mp4", "video/webm", "video/quicktime"];
@@ -55,14 +57,14 @@ export async function getSalesVideoContextAction() {
     const [storeResult, profileResult, promoResult] = await Promise.all([
       supabase
         .from("pg_stores")
-        .select("account")
+        .select("account, company_tag")
         .eq("store_code", log.store_code)
         .order("id", { ascending: true })
         .limit(1)
         .maybeSingle(),
       supabase
         .from("user_profiles")
-        .select("display_name")
+        .select("display_name, company_tag")
         .eq("id", session.id)
         .maybeSingle(),
       supabase
@@ -75,6 +77,8 @@ export async function getSalesVideoContextAction() {
     ]);
 
     const account = String(storeResult.data?.account || "");
+    const storeCompanyTag = String(storeResult.data?.company_tag || "");
+    const employeeStaffGroup = String(profileResult.data?.company_tag || "");
     const today = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Bangkok",
     }).format(new Date());
@@ -82,13 +86,15 @@ export async function getSalesVideoContextAction() {
       const inRange =
         (!promo.start_date || String(promo.start_date).slice(0, 10) <= today) &&
         (!promo.end_date || String(promo.end_date).slice(0, 10) >= today);
+      const context = {
+        store_code: log.store_code,
+        account,
+        company_tag: storeCompanyTag,
+        user_id: session.id,
+      };
       const matches =
-        promo.target_type === "ALL" ||
-        (promo.target_type === "STORE_CODE" &&
-          String(promo.target_value) === String(log.store_code)) ||
-        (promo.target_type === "COMPANY_TAG" &&
-          String(promo.target_value).trim().toLowerCase() ===
-            account.trim().toLowerCase());
+        matchesPromotionTarget(promo, context) &&
+        matchesPromotionStaffGroup(promo, employeeStaffGroup);
       return inRange && matches;
     });
 

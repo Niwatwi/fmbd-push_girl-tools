@@ -9,8 +9,11 @@ import {
 } from "@/utils/auth";
 import {
   matchesPromotionStaffGroup,
-  matchesPromotionStoreTarget,
 } from "@/utils/promotion-matching";
+import {
+  findApplicableTarget,
+  matchesPromotionTarget,
+} from "@/utils/target-scope";
 
 // ----------------------------------------------------------------
 // Interfaces & Types
@@ -69,7 +72,7 @@ export interface PromotionItem {
 
 export interface PromotionConfig {
   id: number | string;
-  target_type: "COMPANY_TAG" | "STORE_CODE" | "ALL";
+  target_type: "ACCOUNT" | "COMPANY_TAG" | "STORE_CODE" | "EMPLOYEE" | "ALL";
   target_value: string;
   campaign_title: string;
   start_date?: string | null;
@@ -92,7 +95,7 @@ export interface PromotionGiftItem {
 
 export interface SavePromotionPayload {
   id?: number;
-  target_type: "COMPANY_TAG" | "STORE_CODE" | "ALL";
+  target_type: "ACCOUNT" | "COMPANY_TAG" | "STORE_CODE" | "EMPLOYEE" | "ALL";
   target_value: string;
   campaign_title: string;
   start_date: string | null;
@@ -198,9 +201,19 @@ export async function getPromotionByStoreAction(
     { auth: { autoRefreshToken: false, persistSession: false } },
   );
   let authorizedStoreCode = String(storeCode || "").trim();
-  let authorizedCompanyTags = Array.isArray(companyTag)
+  const providedCompanyTags = Array.isArray(companyTag)
     ? companyTag
     : [companyTag];
+  const authorizedTargetContext: {
+    user_id: number | undefined;
+    store_code: string;
+    account?: unknown;
+    company_tag?: unknown;
+  } = {
+    user_id: isAdmin ? userId : session.id,
+    store_code: authorizedStoreCode,
+    company_tag: providedCompanyTags.find(Boolean),
+  };
   let authorizedStaffGroup = "";
   if (!isAdmin) {
     const today = new Intl.DateTimeFormat("en-CA", {
@@ -246,10 +259,8 @@ export async function getPromotionByStoreAction(
       .limit(1)
       .maybeSingle();
     if (storeError) throw storeError;
-    const storeTags = [store?.account, store?.company_tag].filter(Boolean);
-    authorizedCompanyTags = isAdmin
-      ? [...authorizedCompanyTags, ...storeTags]
-      : storeTags;
+    authorizedTargetContext.account = store?.account;
+    authorizedTargetContext.company_tag = store?.company_tag;
   }
 
   const { data, error } = await supabase
@@ -273,16 +284,6 @@ export async function getPromotionByStoreAction(
     day: "2-digit",
   }).format(new Date());
 
-  const companyTags = new Set(
-    authorizedCompanyTags
-      .map((tag) =>
-        String(tag || "")
-          .trim()
-          .toLowerCase(),
-      )
-      .filter(Boolean),
-  );
-
   // กรองเฉพาะโปรโมชันที่ตรงกับสาขาหรือ Account ที่ผู้ใช้รับผิดชอบ
   const filteredPromotions = data.filter((promo) => {
     if (!matchesPromotionStaffGroup(promo, authorizedStaffGroup)) return false;
@@ -296,33 +297,84 @@ export async function getPromotionByStoreAction(
     if (promo.end_date && String(promo.end_date).slice(0, 10) < today) {
       return false;
     }
-    if (
-      matchesPromotionStoreTarget(promo, {
-        store_code: storeCode,
-      })
-    ) {
-      return true;
-    }
-    if (
-      promo.target_type === "COMPANY_TAG" &&
-      companyTags.has(String(promo.target_value).trim().toLowerCase())
-    )
-      return true;
-
-    return false;
+    return matchesPromotionTarget(promo, authorizedTargetContext);
   });
 
-  const { data: storeTarget } = storeCode
+  const [employeeTargetsResult, storeTargetsResult, accountTargetsResult] =
+    await Promise.all([
+      authorizedTargetContext.user_id
+        ? supabase
+            .from("performance_targets")
+            .select("*")
+            .eq("scope_type", "EMPLOYEE")
+            .eq("scope_value", String(authorizedTargetContext.user_id))
+        : Promise.resolve({ data: [], error: null }),
+      authorizedTargetContext.store_code
+        ? supabase
+            .from("performance_targets")
+            .select("*")
+            .eq("scope_type", "STORE_CODE")
+            .eq("scope_value", authorizedTargetContext.store_code)
+        : Promise.resolve({ data: [], error: null }),
+      authorizedTargetContext.account || authorizedTargetContext.company_tag
+        ? supabase
+            .from("performance_targets")
+            .select("*")
+            .eq("scope_type", "ACCOUNT")
+            .in(
+              "scope_value",
+              [
+                authorizedTargetContext.account,
+                authorizedTargetContext.company_tag,
+              ]
+                .filter(Boolean)
+                .map((value) => String(value).trim().toLowerCase()),
+            )
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+  for (const result of [
+    employeeTargetsResult,
+    storeTargetsResult,
+    accountTargetsResult,
+  ]) {
+    if (result.error) throw result.error;
+  }
+  const scopedTargets = [
+    ...(employeeTargetsResult.data || []),
+    ...(storeTargetsResult.data || []),
+    ...(accountTargetsResult.data || []),
+  ];
+  const { data: legacyStoreTarget, error: legacyStoreTargetError } = storeCode
     ? await supabase
         .from("store_targets")
         .select("promotion_id")
         .eq("store_code", storeCode)
         .maybeSingle()
-    : { data: null };
-  const targetPromotionId = String(storeTarget?.promotion_id || "");
+    : { data: null, error: null };
+  if (legacyStoreTargetError) throw legacyStoreTargetError;
+  const targetedPromotionIds = new Set(
+    data
+      .filter((promotion) => {
+        const target = findApplicableTarget(
+          scopedTargets,
+          authorizedTargetContext,
+          promotion.id,
+        );
+        return (
+          target &&
+          String(target.promotion_id || "") === String(promotion.id)
+        );
+      })
+      .map((promotion) => String(promotion.id)),
+  );
+  const targetPromotionId = String(legacyStoreTarget?.promotion_id || "");
   const sortedPromotions = [...filteredPromotions].sort((left, right) => {
-    const leftIsTarget = String(left.id) === targetPromotionId;
-    const rightIsTarget = String(right.id) === targetPromotionId;
+    const leftIsTarget =
+      targetedPromotionIds.has(String(left.id)) ||
+      String(left.id) === targetPromotionId;
+    const rightIsTarget =
+      targetedPromotionIds.has(String(right.id)) ||
+      String(right.id) === targetPromotionId;
     if (leftIsTarget !== rightIsTarget) return leftIsTarget ? -1 : 1;
 
     const startDateOrder = String(right.start_date || "").localeCompare(
@@ -445,7 +497,72 @@ export async function getCurrentUserPromotionBriefAction() {
 export async function savePromotionAction(payload: SavePromotionPayload) {
   await requireAdminSession();
   const supabase = await createClient();
+  const targetType =
+    payload.target_type === "COMPANY_TAG" ? "ACCOUNT" : payload.target_type;
+  const targetValue = String(payload.target_value || "").trim();
+
+  if (!["ALL", "ACCOUNT", "STORE_CODE", "EMPLOYEE"].includes(targetType)) {
+    return { success: false, message: "ไม่รองรับขอบเขตโปรโมชั่นที่เลือก" };
+  }
+  if (targetType !== "ALL" && !targetValue) {
+    return { success: false, message: "กรุณาเลือกขอบเขตโปรโมชั่นให้ครบถ้วน" };
+  }
+  if (targetType === "STORE_CODE") {
+    const { data: store, error } = await supabase
+      .from("pg_stores")
+      .select("store_code")
+      .eq("store_code", targetValue)
+      .eq("is_active", true)
+      .maybeSingle();
+    if (error) return { success: false, message: error.message };
+    if (!store) return { success: false, message: "ไม่พบสาขาที่เปิดใช้งาน" };
+  } else if (targetType === "ACCOUNT") {
+    const [accountResult, companyTagResult] = await Promise.all([
+      supabase
+        .from("pg_stores")
+        .select("id")
+        .eq("account", targetValue)
+        .eq("is_active", true)
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from("pg_stores")
+        .select("id")
+        .eq("company_tag", targetValue)
+        .eq("is_active", true)
+        .limit(1)
+        .maybeSingle(),
+    ]);
+    if (accountResult.error) {
+      return { success: false, message: accountResult.error.message };
+    }
+    if (companyTagResult.error) {
+      return { success: false, message: companyTagResult.error.message };
+    }
+    if (!accountResult.data && !companyTagResult.data) {
+      return { success: false, message: "ไม่พบ Account ที่เปิดใช้งาน" };
+    }
+  } else if (targetType === "EMPLOYEE") {
+    const { data: employee, error } = await supabase
+      .from("user_profiles")
+      .select("id, company_tag, is_active")
+      .eq("id", targetValue)
+      .maybeSingle();
+    if (error) return { success: false, message: error.message };
+    if (!employee?.is_active) {
+      return { success: false, message: "ไม่พบพนักงานที่เปิดใช้งาน" };
+    }
+    if (!matchesPromotionStaffGroup(payload, employee.company_tag)) {
+      return {
+        success: false,
+        message: "กลุ่มพนักงานของโปรโมชั่นไม่ตรงกับพนักงานที่เลือก",
+      };
+    }
+  }
+
   const { id, items, ...promoData } = payload;
+  promoData.target_type = targetType;
+  promoData.target_value = targetType === "ALL" ? "" : targetValue;
 
   if (id) {
     const { error: updateError } = await supabase
@@ -526,6 +643,7 @@ export async function getStoresAction() {
   const { data, error } = await supabase
     .from("pg_stores")
     .select("id, store_name, store_code, account, company_tag")
+    .eq("is_active", true)
     .order("store_name");
 
   if (error) return { success: false, stores: [] };

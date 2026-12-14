@@ -22,6 +22,13 @@ const {
 test("company promotions match either the store account or company tag", () => {
   assert.equal(
     matchesPromotionStoreTarget(
+      { target_type: "ACCOUNT", target_value: "BigC" },
+      { account: " bigc " },
+    ),
+    true,
+  );
+  assert.equal(
+    matchesPromotionStoreTarget(
       { target_type: "COMPANY_TAG", target_value: "BigC" },
       { account: " bigc " },
     ),
