@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import ExcelJS from "exceljs";
 import {
   Wallet,
   Coins,
@@ -33,6 +34,166 @@ import {
 
 type PayrollAdjustment = { otherExpenses: string; note: string };
 type AccountingPrintKind = "WAGE" | "COMMISSION" | "KPI";
+
+const COMPANY_BRANDING = {
+  nameThai: "บริษัท ริเวอร์โปร อินเตอร์เทรด จำกัด",
+  nameEnglish: "Riverpro Intertrade Co., Ltd.",
+  address:
+    "1011 อาคารศุภาลัย แกรนด์ ทาวเวอร์ ห้องเลขที่ 501 ชั้นที่ 5 ถนนพระราม 3\nแขวงช่องนนทรี เขตยานนาวา กรุงเทพฯ 10120",
+  headOffice: "สำนักงานใหญ่ : 0105563060038",
+  contact: "โทร. 02-1054959 โทรสาร 02-0266440",
+  watermark: "RIVERPRO INTERTRADE",
+};
+
+function createWatermarkBase64() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1500;
+  canvas.height = 850;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("สร้างลายน้ำสำหรับ Export ไม่สำเร็จ");
+
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.rotate(-Math.PI / 7);
+  context.fillStyle = "rgba(100, 116, 139, 0.075)";
+  context.font = "bold 88px Arial";
+  context.textAlign = "center";
+  context.fillText(COMPANY_BRANDING.watermark, 0, 0);
+  return canvas.toDataURL("image/png").split(",")[1];
+}
+
+async function exportBrandedWorkbook({
+  sheetName,
+  title,
+  period,
+  headers,
+  rows,
+  fileName,
+}: {
+  sheetName: string;
+  title: string;
+  period: string;
+  headers: string[];
+  rows: Array<Array<string | number>>;
+  fileName: string;
+}) {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = COMPANY_BRANDING.nameEnglish;
+  workbook.created = new Date();
+  const worksheet = workbook.addWorksheet(sheetName);
+  worksheet.views = [{ state: "frozen", ySplit: 8, showGridLines: false }];
+  worksheet.columns = headers.map((header) => ({
+    width: Math.min(34, Math.max(12, header.length + 3)),
+  }));
+  worksheet.pageSetup = {
+    orientation: "landscape",
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    margins: { left: 0.25, right: 0.25, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 },
+  };
+  worksheet.headerFooter.oddFooter =
+    `&L${COMPANY_BRANDING.nameEnglish}&RPage &P of &N`;
+
+  worksheet.mergeCells(1, 3, 1, headers.length);
+  worksheet.mergeCells(2, 3, 2, headers.length);
+  worksheet.mergeCells(3, 3, 3, headers.length);
+  worksheet.getCell("C1").value = COMPANY_BRANDING.nameThai;
+  worksheet.getCell("C2").value = COMPANY_BRANDING.nameEnglish;
+  worksheet.getCell("C3").value = [
+    COMPANY_BRANDING.headOffice,
+    COMPANY_BRANDING.address,
+    COMPANY_BRANDING.contact,
+  ].join("\n");
+  worksheet.getCell("C1").font = { bold: true, size: 15, color: { argb: "17365D" } };
+  worksheet.getCell("C2").font = { bold: true, size: 11, color: { argb: "334155" } };
+  worksheet.getCell("C3").font = { size: 9, color: { argb: "475569" } };
+  worksheet.getCell("C3").alignment = { vertical: "middle", wrapText: true };
+  worksheet.getRow(1).height = 25;
+  worksheet.getRow(2).height = 20;
+  worksheet.getRow(3).height = 60;
+
+  worksheet.mergeCells(5, 1, 5, headers.length);
+  worksheet.mergeCells(6, 1, 6, headers.length);
+  worksheet.getCell("A5").value = title;
+  worksheet.getCell("A6").value = period;
+  worksheet.getCell("A5").font = { bold: true, size: 14, color: { argb: "0F172A" } };
+  worksheet.getCell("A5").alignment = { horizontal: "center" };
+  worksheet.getCell("A6").font = { size: 10, color: { argb: "475569" } };
+  worksheet.getCell("A6").alignment = { horizontal: "center" };
+
+  const headerRow = worksheet.getRow(8);
+  headers.forEach((header, index) => {
+    headerRow.getCell(index + 1).value = header;
+  });
+  headerRow.height = 28;
+  headerRow.font = { bold: true, color: { argb: "FFFFFFFF" }, size: 9 };
+  headerRow.fill = {
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: "1E3A8A" },
+  };
+  headerRow.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+
+  rows.forEach((row) => {
+    const worksheetRow = worksheet.addRow(row);
+    worksheetRow.eachCell((cell) => {
+      cell.border = {
+        top: { style: "thin", color: { argb: "CBD5E1" } },
+        left: { style: "thin", color: { argb: "CBD5E1" } },
+        bottom: { style: "thin", color: { argb: "CBD5E1" } },
+        right: { style: "thin", color: { argb: "CBD5E1" } },
+      };
+      if (typeof cell.value === "number") {
+        cell.alignment = { horizontal: "right", vertical: "middle" };
+        cell.numFmt = "#,##0.##;[Red]-#,##0.##;-";
+      } else {
+        cell.alignment = { vertical: "middle", wrapText: true };
+      }
+    });
+  });
+  worksheet.autoFilter = {
+    from: { row: 8, column: 1 },
+    to: { row: Math.max(8, 8 + rows.length), column: headers.length },
+  };
+
+  const logoResponse = await fetch("/rvp.png");
+  if (!logoResponse.ok) throw new Error("โหลดโลโก้บริษัทสำหรับ Export ไม่สำเร็จ");
+  const logoBytes = new Uint8Array(await logoResponse.arrayBuffer());
+  let logoBinary = "";
+  logoBytes.forEach((byte) => {
+    logoBinary += String.fromCharCode(byte);
+  });
+  const logoId = workbook.addImage({
+    base64: btoa(logoBinary),
+    extension: "png",
+  });
+  worksheet.addImage(logoId, {
+    tl: { col: 0, row: 0 },
+    ext: { width: 105, height: 72 },
+  });
+
+  const watermarkId = workbook.addImage({
+    base64: createWatermarkBase64(),
+    extension: "png",
+  });
+  worksheet.addImage(watermarkId, {
+    tl: { col: 2, row: 8 },
+    ext: { width: 930, height: Math.max(480, Math.min(1500, rows.length * 22)) },
+  });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function getEmployeeKey(item: any) {
   return String(
@@ -309,52 +470,47 @@ export default function AdminSalarySummaryPage() {
       Swal.fire("ไม่มีข้อมูล", "ไม่พบ KPI ที่อนุมัติในตัวกรองนี้", "info");
       return;
     }
-    const headers = [
-      "รอบ KPI",
-      "แหล่งข้อมูล",
-      "รหัสพนักงาน",
-      "Username",
-      "ชื่อพนักงาน",
-      "ประเภท KPI",
-      "คะแนน (%)",
-      "จำนวนเงิน (บาท)",
-      "สาขา",
-      "หมายเหตุ",
-      "เกณฑ์ประเมิน",
-    ];
-    const csvCell = (value: unknown) =>
-      `"${String(value ?? "").replace(/"/g, '""')}"`;
-    const csv =
-      "\uFEFF" +
-      [
-        headers.map(csvCell).join(","),
-        ...rows.map((item) =>
-          [
-            item.periodMonth,
-            item.source,
-            item.employeeId,
-            item.username,
-            item.employeeName,
-            item.assessmentType,
-            item.scorePercent,
-            item.amount,
-            item.storeName,
-            item.note,
-            item.criteria ? JSON.stringify(item.criteria) : "",
-          ]
-            .map(csvCell)
-            .join(","),
-        ),
-      ].join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `PG_KPI_${selectedMonth}_${selectedEmployeeId === "ALL" ? "ALL" : selectedEmployeeId}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    try {
+      await exportBrandedWorkbook({
+        sheetName: "KPI",
+        title: "สรุปคะแนนและเงินค่า KPI ที่อนุมัติแล้ว",
+        period: `รอบ KPI ${selectedMonth}`,
+        headers: [
+          "รอบ KPI",
+          "แหล่งข้อมูล",
+          "รหัสพนักงาน",
+          "Username",
+          "ชื่อพนักงาน",
+          "ประเภท KPI",
+          "คะแนน (%)",
+          "จำนวนเงิน (บาท)",
+          "สาขา",
+          "หมายเหตุ",
+          "เกณฑ์ประเมิน",
+        ],
+        rows: rows.map((item) => [
+          String(item.periodMonth || ""),
+          String(item.source || ""),
+          String(item.employeeId || ""),
+          String(item.username || ""),
+          String(item.employeeName || ""),
+          String(item.assessmentType || ""),
+          Number(item.scorePercent || 0),
+          Number(item.amount || 0),
+          String(item.storeName || ""),
+          String(item.note || ""),
+          item.criteria ? JSON.stringify(item.criteria) : "",
+        ]),
+        fileName: `PG_KPI_${selectedMonth}_${selectedEmployeeId === "ALL" ? "ALL" : selectedEmployeeId}.xlsx`,
+      });
+    } catch (error) {
+      console.error("Payroll KPI export failed:", error);
+      Swal.fire(
+        "Export ไม่สำเร็จ",
+        error instanceof Error ? error.message : "ไม่สามารถส่งออกไฟล์ KPI ได้",
+        "error",
+      );
+    }
   };
 
   const printAccountingDocument = (kind: AccountingPrintKind) => {
@@ -392,8 +548,7 @@ export default function AdminSalarySummaryPage() {
     0,
   );
 
-  // 📥 Export Excel (CSV) สำหรับฝ่ายบัญชี
-  const exportToExcel = () => {
+  const exportToExcel = async () => {
     if (filteredData.length === 0) return;
 
     const headers = [
@@ -413,36 +568,40 @@ export default function AdminSalarySummaryPage() {
       "หมายเหตุ",
     ];
 
-    const rows = accountingRows.map((item, idx) => [
-      idx + 1,
-      item.empId,
-      `"${item.displayName}"`,
-      `"${item.storeName}"`,
-      item.workDaysCount, // ค่าจะส่งออกเป็น 0.5, 1, 1.5 ตามจริง
-      item.baseSalaryRate,
-      item.totalDailyWage,
-      item.totalPacks,
-      item.totalCommission,
-      item.totalKpiAmount || 0,
-      item.adjustment.otherExpenses,
-      item.withholdingTax,
-      item.netPayable,
-      `"${String(item.adjustment.note || "").replace(/"/g, '""')}"`,
-    ]);
-
-    const csvContent =
-      "\uFEFF" +
-      [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `PG_Salary_Summary_${new Date().toISOString().split("T")[0]}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    try {
+      await exportBrandedWorkbook({
+        sheetName: "Salary Summary",
+        title: "สรุปรายได้และเงินเดือนพนักงาน PG",
+        period: `งวดค่าใช้จ่าย ${startDate} ถึง ${endDate}`,
+        headers,
+        rows: accountingRows.map((item, idx) => [
+          idx + 1,
+          getEmployeeKey(item),
+          String(item.displayName || ""),
+          String(item.storeName || ""),
+          Number(item.workDaysCount || 0),
+          Number(item.baseSalaryRate || 0),
+          Number(item.totalDailyWage || 0),
+          Number(item.totalPacks || 0),
+          Number(item.totalCommission || 0),
+          Number(item.totalKpiAmount || 0),
+          Number(item.adjustment.otherExpenses || 0),
+          Number(item.withholdingTax || 0),
+          Number(item.netPayable || 0),
+          String(item.adjustment.note || ""),
+        ]),
+        fileName: `PG_Salary_Summary_${startDate}_${endDate}.xlsx`,
+      });
+    } catch (error) {
+      console.error("Payroll summary export failed:", error);
+      Swal.fire(
+        "Export ไม่สำเร็จ",
+        error instanceof Error
+          ? error.message
+          : "ไม่สามารถส่งออกไฟล์สรุปเงินเดือนได้",
+        "error",
+      );
+    }
   };
 
   return (
@@ -474,6 +633,54 @@ export default function AdminSalarySummaryPage() {
             background: #fff !important;
             color: #111827 !important;
             font-size: 9px !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .accounting-print::before {
+            content: "RIVERPRO INTERTRADE";
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            z-index: 0;
+            color: rgba(100, 116, 139, 0.075);
+            font-size: 54px;
+            font-weight: 900;
+            letter-spacing: 0.12em;
+            white-space: nowrap;
+            transform: translate(-50%, -50%) rotate(-28deg);
+            pointer-events: none;
+          }
+          .accounting-print > * {
+            position: relative;
+            z-index: 1;
+          }
+          .accounting-company-header {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            margin-bottom: 10px;
+          }
+          .accounting-company-header img {
+            width: 62px;
+            height: 54px;
+            object-fit: contain;
+          }
+          .accounting-company-details {
+            text-align: center;
+            line-height: 1.45;
+          }
+          .accounting-company-name-th {
+            font-size: 12px;
+            font-weight: 800;
+          }
+          .accounting-company-name-en {
+            font-size: 10px;
+            font-weight: 700;
+          }
+          .accounting-company-address {
+            font-size: 8px;
+            white-space: pre-line;
           }
           nav,
           .no-print {
@@ -964,6 +1171,26 @@ export default function AdminSalarySummaryPage() {
         </div>
         {printKind && (
           <section className="accounting-print">
+            <header className="accounting-company-header">
+              <img src="/rvp.png" alt="Riverpro Intertrade logo" />
+              <div className="accounting-company-details">
+                <div className="accounting-company-name-th">
+                  {COMPANY_BRANDING.nameThai}
+                </div>
+                <div className="accounting-company-name-en">
+                  {COMPANY_BRANDING.nameEnglish}
+                </div>
+                <div className="accounting-company-address">
+                  {COMPANY_BRANDING.headOffice}
+                </div>
+                <div className="accounting-company-address">
+                  {COMPANY_BRANDING.address}
+                </div>
+                <div className="accounting-company-address">
+                  {COMPANY_BRANDING.contact}
+                </div>
+              </div>
+            </header>
             <h1 className="mb-1 text-center text-lg font-bold">
               {printKind === "WAGE"
                 ? "สรุปค่าแรงพนักงานประจำงวด"
