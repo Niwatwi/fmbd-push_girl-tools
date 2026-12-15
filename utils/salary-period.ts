@@ -26,3 +26,29 @@ export function getSalaryPeriodForMonth(month: string) {
     kpiPeriodMonth: `${match[1]}-${match[2]}-01`,
   };
 }
+
+export function getMostRecentCompletedLegacyPgCycle(referenceDate = new Date()) {
+  const localDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Bangkok",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(referenceDate);
+  const [year, month, day] = localDate.split("-").map(Number);
+  const today = new Date(Date.UTC(year, month - 1, day));
+  const weekday = today.getUTCDay();
+  let daysSinceFriday = (weekday - 5 + 7) % 7;
+
+  if (weekday === 5 || weekday === 6) daysSinceFriday += 7;
+
+  const friday = new Date(today);
+  friday.setUTCDate(today.getUTCDate() - daysSinceFriday);
+  const sunday = new Date(friday);
+  sunday.setUTCDate(friday.getUTCDate() + 2);
+  const formatDate = (date: Date) => date.toISOString().slice(0, 10);
+
+  return {
+    startDate: formatDate(friday),
+    endDate: formatDate(sunday),
+  };
+}

@@ -12,6 +12,7 @@ import { getMonthlyWageByLogId } from "@/utils/attendance-wages";
 import {
   normalizeTargetScopeType,
   findApplicableTarget,
+  getApplicableTargetPromotionIds,
   matchesPromotionTarget,
 } from "@/utils/target-scope";
 import { matchesPromotionStaffGroup } from "@/utils/promotion-matching";
@@ -27,6 +28,10 @@ import {
   getCurrentPromotionCreditFactor,
   resolveCommissionPlanSettings,
 } from "@/utils/commission-plan-current-settings";
+import {
+  recordMonthlyTargetProgress,
+  type MonthlyTargetProgress,
+} from "@/utils/monthly-target-progress";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 function getServerDatabase() {
@@ -1401,11 +1406,13 @@ export async function getAdminAttendanceExpenseReportAction(params?: {
     const { data: userProfiles, error: userError } = await supabase
       .from("user_profiles")
       .select(
-        "id, display_name, employee_id, username, base_salary, company_tag, employment_type",
+        "id, display_name, employee_id, username, base_salary, company_tag, employment_type, payroll_cycle",
       );
 
     if (userError) {
-      console.error("Fetch user_profiles error:", userError);
+      throw new Error(
+        `โหลดข้อมูลพนักงานสำหรับรอบจ่ายไม่สำเร็จ: ${userError.message}`,
+      );
     }
 
     let query = supabase
@@ -1485,6 +1492,10 @@ export async function getAdminAttendanceExpenseReportAction(params?: {
         workedHours,
         dayValue,
         isMonthly,
+        payrollCycle:
+          userObj?.payroll_cycle === "LEGACY_PG_3_DAY"
+            ? "LEGACY_PG_3_DAY"
+            : "STANDARD",
         baseSalaryRate,
         dailyWage,
         checkInPhoto: log.check_in_image_url || log.check_in_photo || "",
@@ -1609,6 +1620,50 @@ function isDateWithinPromotionRange(dateKey: string, promotion?: any): boolean {
   return true;
 }
 
+function resolveReportPromotion(
+  report: any,
+  promotionsById: Map<string, any>,
+  linkedStoreTarget: any,
+  scopedTargets: any[],
+  context: {
+    user_id: unknown;
+    store_code: unknown;
+    account?: unknown;
+    company_tag?: unknown;
+  },
+  dateKey: string,
+  staffGroup?: unknown,
+) {
+  const reportPromotion = report.promotion_id
+    ? promotionsById.get(String(report.promotion_id))
+    : null;
+  if (reportPromotion) return reportPromotion;
+  if (report.promotion_id) return null;
+
+  const matchingPromotions = getApplicableTargetPromotionIds(
+    scopedTargets,
+    context,
+  )
+    .map((promotionId) => promotionsById.get(promotionId))
+    .filter(
+      (promotion) =>
+        promotion &&
+        isDateWithinPromotionRange(dateKey, promotion) &&
+        matchesPromotionTarget(promotion, context) &&
+        matchesPromotionStaffGroup(promotion, staffGroup),
+    );
+
+  if (matchingPromotions.length === 1) return matchingPromotions[0];
+  if (matchingPromotions.length > 1) return null;
+
+  const linkedPromotion = linkedStoreTarget?.promotion_id
+    ? promotionsById.get(String(linkedStoreTarget.promotion_id))
+    : null;
+  return linkedPromotion && isDateWithinPromotionRange(dateKey, linkedPromotion)
+    ? linkedPromotion
+    : null;
+}
+
 function prepareMonthlyRules(
   rules: any,
   dayShare: number,
@@ -1658,9 +1713,15 @@ export async function getAdminSalarySummaryReportAction(params?: {
       params?.endDate || params?.startDate,
     );
     const commissionStartDate =
-      params?.commissionStartDate || defaultPrevMonth.startDate;
+      params?.commissionStartDate ||
+      (params?.startDate && params?.endDate
+        ? params.startDate
+        : defaultPrevMonth.startDate);
     const commissionEndDate =
-      params?.commissionEndDate || defaultPrevMonth.endDate;
+      params?.commissionEndDate ||
+      (params?.startDate && params?.endDate
+        ? params.endDate
+        : defaultPrevMonth.endDate);
 
     const commissionAttendanceRes = await getAdminAttendanceExpenseReportAction(
       {
@@ -1726,8 +1787,11 @@ export async function getAdminSalarySummaryReportAction(params?: {
       if (!batch || batch.length < pageSize) break;
     }
 
-    const { data: promotionRows } = await supabase.from("promotions").select(`
+    const { data: promotionRows, error: promotionRowsError } = await supabase
+      .from("promotions")
+      .select(`
       id,
+        campaign_title,
       commission_plan_id,
       staff_group,
       target_type,
@@ -1742,13 +1806,14 @@ export async function getAdminSalarySummaryReportAction(params?: {
       items:promotion_items(
         id,
         promotion_id,
-        product_id,
+        product_code,
         item_scope,
         target_qty,
         credit_factor,
         products(barcode, descriptions, sku_code)
       )
     `);
+    if (promotionRowsError) throw promotionRowsError;
     const promotionsById = new Map(
       (promotionRows || []).map((promotion: any) => [
         String(promotion.id),
@@ -1766,6 +1831,48 @@ export async function getAdminSalarySummaryReportAction(params?: {
         plan,
       ]),
     );
+    const { data: storeTargetRows, error: storeTargetError } = await supabase
+      .from("store_targets")
+      .select("*");
+    if (storeTargetError) throw storeTargetError;
+    const { data: scopedTargetRows, error: scopedTargetError } = await supabase
+      .from("performance_targets")
+      .select("*");
+    if (scopedTargetError) throw scopedTargetError;
+    const storeTargetsByPromotion = new Map<string, any>();
+    const storeTargetsByStore = new Map<string, any>();
+    const monthlyStoreTargetsByStore = new Map<string, any>();
+    for (const target of storeTargetRows || []) {
+      const storeCode = String(target.store_code || "").trim();
+      if (!storeCode) continue;
+      storeTargetsByStore.set(storeCode, target);
+      if (target.promotion_id != null) {
+        storeTargetsByPromotion.set(
+          `${storeCode}:${target.promotion_id}`,
+          target,
+        );
+      }
+      if (
+        String(target.calculation_period || "").toUpperCase() === "MONTHLY" &&
+        !monthlyStoreTargetsByStore.has(storeCode)
+      ) {
+        monthlyStoreTargetsByStore.set(storeCode, target);
+      }
+    }
+
+    const { data: storeAccounts, error: storeAccountsError } = await supabase
+      .from("pg_stores")
+      .select("store_code, account, company_tag");
+    if (storeAccountsError) throw storeAccountsError;
+    const storeAccountLookup = new Map<string, string>();
+    const storeCompanyTagLookup = new Map<string, string>();
+    for (const store of storeAccounts || []) {
+      if (store.store_code == null) continue;
+      const storeCode = String(store.store_code).trim();
+      storeAccountLookup.set(storeCode, store.account || "");
+      storeCompanyTagLookup.set(storeCode, store.company_tag || "");
+    }
+
     let commissionPoolReports = dailyReports;
     if (params?.storeCodes) {
       commissionPoolReports = [];
@@ -1792,11 +1899,49 @@ export async function getAdminSalarySummaryReportAction(params?: {
         if (!batch || batch.length < pageSize) break;
       }
     }
+    const reportUserIds = Array.from(
+      new Set(
+        commissionPoolReports
+          .map((report: any) => Number(report.user_id))
+          .filter((userId: number) => Number.isSafeInteger(userId) && userId > 0),
+      ),
+    );
+    const userStaffGroupById = new Map<number, string>();
+    if (reportUserIds.length > 0) {
+      const { data: reportProfiles, error: reportProfilesError } =
+        await supabase
+          .from("user_profiles")
+          .select("id, company_tag")
+          .in("id", reportUserIds);
+      if (reportProfilesError) throw reportProfilesError;
+      for (const profile of reportProfiles || []) {
+        userStaffGroupById.set(
+          Number(profile.id),
+          String(profile.company_tag || ""),
+        );
+      }
+    }
+
     const commissionPlanReportsByUser = new Map<number, any[]>();
     for (const report of commissionPoolReports) {
-      const reportPromotion = report.promotion_id
-        ? promotionsById.get(String(report.promotion_id))
-        : null;
+      const userId = Number(report.user_id);
+      const storeCode = String(report.store_code || "").trim();
+      const reportDate = String(report.report_date || "").split("T")[0];
+      const targetContext = {
+        user_id: userId,
+        store_code: storeCode,
+        account: storeAccountLookup.get(storeCode),
+        company_tag: storeCompanyTagLookup.get(storeCode),
+      };
+      const reportPromotion = resolveReportPromotion(
+        report,
+        promotionsById,
+        storeTargetsByStore.get(storeCode),
+        scopedTargetRows || [],
+        targetContext,
+        reportDate,
+        userStaffGroupById.get(userId),
+      );
       const commissionPlanId = resolveCommissionPlanSettings(
         report,
         reportPromotion,
@@ -1842,8 +1987,6 @@ export async function getAdminSalarySummaryReportAction(params?: {
         },
         0,
       );
-      const userId = Number(report.user_id);
-      const reportDate = String(report.report_date || "").split("T")[0];
       const rows = commissionPlanReportsByUser.get(userId) || [];
       rows.push({
         userId,
@@ -1857,46 +2000,6 @@ export async function getAdminSalarySummaryReportAction(params?: {
         storeCode: String(report.store_code || "").trim(),
       });
       commissionPlanReportsByUser.set(userId, rows);
-    }
-
-    const { data: storeTargetRows } = await supabase
-      .from("store_targets")
-      .select("*");
-    const { data: scopedTargetRows, error: scopedTargetError } = await supabase
-      .from("performance_targets")
-      .select("*");
-    if (scopedTargetError) throw scopedTargetError;
-    const storeTargetsByPromotion = new Map<string, any>();
-    const storeTargetsByStore = new Map<string, any>();
-    const monthlyStoreTargetsByStore = new Map<string, any>();
-    for (const target of storeTargetRows || []) {
-      const storeCode = String(target.store_code || "").trim();
-      if (!storeCode) continue;
-      storeTargetsByStore.set(storeCode, target);
-      if (target.promotion_id != null) {
-        storeTargetsByPromotion.set(
-          `${storeCode}:${target.promotion_id}`,
-          target,
-        );
-      }
-      if (
-        String(target.calculation_period || "").toUpperCase() === "MONTHLY" &&
-        !monthlyStoreTargetsByStore.has(storeCode)
-      ) {
-        monthlyStoreTargetsByStore.set(storeCode, target);
-      }
-    }
-
-    const { data: storeAccounts } = await supabase
-      .from("pg_stores")
-      .select("store_code, account, company_tag");
-    const storeAccountLookup = new Map<string, string>();
-    const storeCompanyTagLookup = new Map<string, string>();
-    for (const store of storeAccounts || []) {
-      if (store.store_code == null) continue;
-      const storeCode = String(store.store_code).trim();
-      storeAccountLookup.set(storeCode, store.account || "");
-      storeCompanyTagLookup.set(storeCode, store.company_tag || "");
     }
 
     const userSummaryMap = new Map<number, any>();
@@ -1925,6 +2028,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
           workDaysCount: 0,
           baseSalaryRate: log.baseSalaryRate,
           isMonthly: log.isMonthly,
+          payrollCycle: log.payrollCycle,
           totalDailyWage: 0,
           dailyWageByDate: new Map<string, number>(),
           allSkuSalesQty: 0,
@@ -1937,6 +2041,9 @@ export async function getAdminSalarySummaryReportAction(params?: {
             string,
             { targetQty: number; creditedSales: number }
           >(),
+          dailyCampaignNamesByDate: new Map<string, Set<string>>(),
+          monthlyTargetByDate: new Map<string, MonthlyTargetProgress>(),
+          monthlyTargetSalesByScope: new Map<string, number>(),
           monthlyCampaignDates: new Set<string>(),
           monthlyPromotionPerformance: new Map<string, any>(),
           monthlyCommissionPlanReports:
@@ -1998,7 +2105,13 @@ export async function getAdminSalarySummaryReportAction(params?: {
       }
     });
 
-    (dailyReports || []).forEach((rep: any) => {
+    [...(dailyReports || [])]
+      .sort((left: any, right: any) =>
+        String(left.report_date || "").localeCompare(
+          String(right.report_date || ""),
+        ) || Number(left.id) - Number(right.id),
+      )
+      .forEach((rep: any) => {
       const uId = Number(rep.user_id);
       if (!userSummaryMap.has(uId)) return;
 
@@ -2016,23 +2129,21 @@ export async function getAdminSalarySummaryReportAction(params?: {
 
       const storeKey = String(rep.store_code || "").trim();
       const linkedStoreTarget = storeTargetsByStore.get(storeKey) || null;
-      const reportPromotion = rep.promotion_id
-        ? promotionsById.get(String(rep.promotion_id))
-        : null;
-      const candidatePromo =
-        reportPromotion ||
-        (linkedStoreTarget?.promotion_id
-          ? promotionsById.get(String(linkedStoreTarget.promotion_id))
-          : null);
-      const promotion =
-        reportPromotion ||
-        (candidatePromo && isDateWithinPromotionRange(dateKey, candidatePromo)
-          ? candidatePromo
-          : candidatePromo &&
-              !candidatePromo.start_date &&
-              !candidatePromo.end_date
-            ? candidatePromo
-            : null);
+      const targetContext = {
+        user_id: uId,
+        store_code: storeKey,
+        account: storeAccountLookup.get(storeKey),
+        company_tag: storeCompanyTagLookup.get(storeKey),
+      };
+      const promotion = resolveReportPromotion(
+        rep,
+        promotionsById,
+        linkedStoreTarget,
+        scopedTargetRows || [],
+        targetContext,
+        dateKey,
+        userStaffGroupById.get(uId),
+      );
       const commissionPlanId = resolveCommissionPlanSettings(
         rep,
         promotion,
@@ -2061,12 +2172,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
 
       const scopedTarget = findApplicableTarget(
         scopedTargetRows || [],
-        {
-          user_id: uId,
-          store_code: storeKey,
-          account: storeAccountLookup.get(storeKey),
-          company_tag: storeCompanyTagLookup.get(storeKey),
-        },
+        targetContext,
         promotion?.id || rep.promotion_id,
       );
       const legacyStoreTarget =
@@ -2120,23 +2226,61 @@ export async function getAdminSalarySummaryReportAction(params?: {
           : storeTargetPacks || promotionTargetQty || snapshotTargetQty;
       const targetQty = targetBaseQty;
 
-      if (rules && targetQty > 0 && reportProducts.length > 0) {
-        const creditedSales = reportProducts.reduce(
-          (sum: number, product: any) => {
-            if (
-              String(product.item_scope || "OUR").toUpperCase() === "COMPETITOR"
-            ) {
-              return sum;
-            }
-            const barcode = String(product.barcode || "").trim();
-            const factor = getCurrentPromotionCreditFactor(
-              product,
-              promotion,
+      const creditedSales = reportProducts.reduce(
+        (sum: number, product: any) => {
+          if (
+            String(product.item_scope || "OUR").toUpperCase() === "COMPETITOR"
+          ) {
+            return sum;
+          }
+          const factor = getCurrentPromotionCreditFactor(product, promotion);
+          const quantity = Number(product.sales_qty || 0);
+          if (!Number.isFinite(quantity) || !Number.isFinite(factor)) {
+            throw new Error(
+              `ข้อมูลหน่วยนับสินค้าในรายงาน ${rep.id} ไม่ถูกต้อง`,
             );
-            return sum + Number(product.sales_qty || 0) * factor;
-          },
-          0,
-        );
+          }
+          return sum + quantity * factor;
+        },
+        0,
+      );
+
+      if (rules && targetQty > 0) {
+        if (calculationPeriod === "MONTHLY" && storeTargetPacks > 0) {
+          const targetScopeType =
+            normalizeTargetScopeType(
+              storeTarget?.target_scope_type ?? storeTarget?.scope_type,
+            ) || (storeTarget?.store_code ? "STORE_CODE" : null);
+          const targetScopeValue = String(
+            storeTarget?.target_scope_value ??
+              storeTarget?.scope_value ??
+              storeTarget?.store_code ??
+              "",
+          );
+          if (targetScopeType && targetScopeValue) {
+            const monthKey = dateKey.slice(0, 7);
+            const promotionId = String(
+              promotion?.id ||
+                rep.promotion_id ||
+                storeTarget?.promotion_id ||
+                "standard-monthly",
+            );
+            recordMonthlyTargetProgress(
+              userGroup.monthlyTargetSalesByScope,
+              userGroup.monthlyTargetByDate,
+              {
+                date: dateKey,
+                scopeKey: `${monthKey}:${promotionId}:${targetScopeType}:${targetScopeValue}`,
+                targetQty: storeTargetPacks,
+                creditedSales,
+                campaignName:
+                  promotion?.campaign_title ||
+                  storeTarget?.promotion_name ||
+                  "",
+              },
+            );
+          }
+        }
         if (calculationPeriod !== "MONTHLY") {
           const currentTarget = userGroup.dailyTargetByDate.get(dateKey) || {
             targetQty: 0,
@@ -2145,6 +2289,13 @@ export async function getAdminSalarySummaryReportAction(params?: {
           currentTarget.targetQty += targetQty;
           currentTarget.creditedSales += creditedSales;
           userGroup.dailyTargetByDate.set(dateKey, currentTarget);
+          if (promotion?.campaign_title) {
+            const campaignNames =
+              userGroup.dailyCampaignNamesByDate.get(dateKey) ||
+              new Set<string>();
+            campaignNames.add(String(promotion.campaign_title));
+            userGroup.dailyCampaignNamesByDate.set(dateKey, campaignNames);
+          }
         }
         if (calculationPeriod === "MONTHLY") {
           const monthKey = dateKey.slice(0, 7);
@@ -2335,15 +2486,27 @@ export async function getAdminSalarySummaryReportAction(params?: {
                 ? 0
                 : (await calculateBigCCommission(salesQty)).incentiveAmount;
           const targetQty =
-            target?.targetQty ?? (hasMonthlyCampaign ? null : 40);
+            target?.targetQty ??
+            item.monthlyTargetByDate.get(dateKey)?.targetQty ??
+            (hasMonthlyCampaign ? null : 40);
           const creditedSales =
-            target?.creditedSales ?? (hasMonthlyCampaign ? 0 : salesQty);
+            target?.creditedSales ??
+            item.monthlyTargetByDate.get(dateKey)?.creditedSales ??
+            (hasMonthlyCampaign ? 0 : salesQty);
+          const monthlyTargetProgress = item.monthlyTargetByDate.get(dateKey);
           dailyBreakdown.set(dateKey, {
             date: dateKey,
             salesQty,
             baseWage: item.dailyWageByDate.get(dateKey) || 0,
             targetQty,
             creditedSales,
+            planTargetQty: null,
+            planCreditedSales: null,
+            campaignName: monthlyTargetProgress
+              ? Array.from(monthlyTargetProgress.campaignNames).join(", ")
+              : Array.from(
+                  item.dailyCampaignNamesByDate.get(dateKey) || [],
+                ).join(", "),
             achievementPercent:
               targetQty && targetQty > 0
                 ? Number(((creditedSales / targetQty) * 100).toFixed(2))
@@ -2353,7 +2516,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
             commission,
             targetPeriod: target
               ? "DAILY"
-              : hasMonthlyCampaign
+              : monthlyTargetProgress || hasMonthlyCampaign
                 ? "MONTHLY"
                 : "DAILY",
           });
@@ -2367,15 +2530,42 @@ export async function getAdminSalarySummaryReportAction(params?: {
             achievementPercent: null,
             commission: 0,
             targetPeriod: "MONTHLY",
+            planTargetQty: null,
+            planCreditedSales: null,
+            campaignName: "",
           };
-          detail.targetQty = (detail.targetQty || 0) + performance.targetQty;
-          detail.creditedSales += performance.creditedSales;
-          detail.achievementPercent =
-            detail.targetQty > 0
-              ? Number(
-                  ((detail.creditedSales / detail.targetQty) * 100).toFixed(2),
-                )
-              : null;
+          if (performance.commissionPlanId) {
+            detail.planTargetQty =
+              (detail.planTargetQty || 0) + performance.targetQty;
+            detail.planCreditedSales =
+              (detail.planCreditedSales || 0) + performance.creditedSales;
+            if (!item.monthlyTargetByDate.has(performance.lastDateKey)) {
+              detail.targetQty =
+                (detail.targetQty || 0) + performance.targetQty;
+              detail.creditedSales += performance.creditedSales;
+              detail.achievementPercent =
+                detail.targetQty > 0
+                  ? Number(
+                      (
+                        (detail.creditedSales / detail.targetQty) *
+                        100
+                      ).toFixed(2),
+                    )
+                  : null;
+            }
+          } else {
+            detail.targetQty = (detail.targetQty || 0) + performance.targetQty;
+            detail.creditedSales += performance.creditedSales;
+            detail.achievementPercent =
+              detail.targetQty > 0
+                ? Number(
+                    (
+                      (detail.creditedSales / detail.targetQty) *
+                      100
+                    ).toFixed(2),
+                  )
+                : null;
+          }
           detail.commission += performance.incentiveAmount;
           detail.targetPeriod = "MONTHLY";
           dailyBreakdown.set(performance.lastDateKey, detail);
@@ -2396,6 +2586,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
           workDaysCount: item.workDaysCount,
           baseSalaryRate: item.baseSalaryRate,
           isMonthly: item.isMonthly,
+          payrollCycle: item.payrollCycle,
           totalDailyWage: item.totalDailyWage,
           totalSets: item.allSkuSalesQty,
           totalPacks: item.allSkuSalesQty,
@@ -2463,6 +2654,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
           workDaysCount: 0,
           baseSalaryRate: 0,
           isMonthly: false,
+          payrollCycle: "STANDARD",
           totalDailyWage: 0,
           totalSets: 0,
           totalPacks: 0,
@@ -2531,6 +2723,7 @@ export async function getAdminSalarySummaryReportAction(params?: {
               workDaysCount: 0,
               baseSalaryRate: 0,
               isMonthly: false,
+              payrollCycle: "STANDARD",
               totalDailyWage: 0,
               totalSets: 0,
               totalPacks: 0,

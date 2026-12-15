@@ -14,7 +14,11 @@ const loaded = new Module(filename, module);
 loaded.filename = filename;
 loaded.paths = module.paths;
 loaded._compile(compiled, filename);
-const { findApplicableTarget, matchesPromotionTarget } = loaded.exports;
+const {
+  findApplicableTarget,
+  getApplicableTargetPromotionIds,
+  matchesPromotionTarget,
+} = loaded.exports;
 
 test("target scope uses employee then store then account precedence", () => {
   const targets = [
@@ -50,6 +54,38 @@ test("scope resolution uses a standard target only when no campaign target exist
       "p1",
     ),
     targets[0],
+  );
+});
+
+test("campaign candidates include only targets applicable at the winning scope", () => {
+  const targets = [
+    { scope_type: "EMPLOYEE", scope_value: "23", promotion_id: "" },
+    { scope_type: "STORE_CODE", scope_value: "bc01", promotion_id: "p1" },
+    { scope_type: "ACCOUNT", scope_value: "bigc", promotion_id: "p2" },
+  ];
+
+  assert.deepEqual(
+    getApplicableTargetPromotionIds(targets, {
+      user_id: 23,
+      store_code: "bc01",
+      account: "BigC",
+    }),
+    [],
+  );
+  assert.deepEqual(
+    getApplicableTargetPromotionIds(targets.slice(1), {
+      user_id: 23,
+      store_code: "bc01",
+      account: "BigC",
+    }),
+    ["p1", "p2"],
+  );
+  assert.deepEqual(
+    getApplicableTargetPromotionIds(
+      [{ scope_type: "STORE_CODE", scope_value: "bc01", promotion_id: "P1" }],
+      { store_code: "BC01" },
+    ),
+    ["P1"],
   );
 });
 

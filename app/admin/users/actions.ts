@@ -26,7 +26,7 @@ export async function listManagedUsersAction() {
     const { data, error } = await database()
       .from("user_profiles")
       .select(
-        "id, username, employee_id, display_name, company_tag, area, kpi_region, email, phone, employment_type, image_url, is_active",
+        "id, username, employee_id, display_name, company_tag, area, kpi_region, email, phone, employment_type, payroll_cycle, image_url, is_active",
       )
       .order("display_name");
     if (error) throw error;
@@ -91,6 +91,7 @@ export async function createManagedUserAction(input: {
   email: string;
   phone: string;
   employmentType: string;
+  payrollCycle?: "STANDARD" | "LEGACY_PG_3_DAY";
   password: string;
   avatarBase64?: string;
 }) {
@@ -148,6 +149,9 @@ export async function createManagedUserAction(input: {
       email: String(input.email || "").trim(),
       phone: String(input.phone || "").trim(),
       employment_type: String(input.employmentType || "").trim(),
+      payroll_cycle:
+        input.payrollCycle ||
+        (companyTag.toUpperCase() === "PG" ? "LEGACY_PG_3_DAY" : "STANDARD"),
       image_url: imageUrl,
       password_text: await hashPassword(password),
       is_active: true,
@@ -179,6 +183,7 @@ export async function updateManagedUserAction(
     email: string;
     phone: string;
     employmentType: string;
+    payrollCycle: "STANDARD" | "LEGACY_PG_3_DAY";
     avatarBase64?: string;
   },
 ) {
@@ -193,6 +198,8 @@ export async function updateManagedUserAction(
       throw new Error("กรุณากรอกชื่อพนักงานและ Company Tag");
     if (!["BKK", "UPC", "SUPERVISOR"].includes(kpiRegion))
       throw new Error("กรุณาเลือกเรท KPI BKK, UPC หรือ BA Supervisor");
+    if (!["STANDARD", "LEGACY_PG_3_DAY"].includes(input.payrollCycle))
+      throw new Error("กรุณาเลือกรอบจ่ายเงินเดือน");
 
     const supabase = database();
     const updateData: Record<string, string | null> = {
@@ -204,6 +211,7 @@ export async function updateManagedUserAction(
       email: String(input.email || "").trim(),
       phone: String(input.phone || "").trim() || null,
       employment_type: String(input.employmentType || "").trim() || null,
+      payroll_cycle: input.payrollCycle,
     };
 
     const avatar = String(input.avatarBase64 || "");

@@ -79,6 +79,25 @@ export function findApplicableTarget<T extends ScopedTarget>(
   return null;
 }
 
+export function getApplicableTargetPromotionIds(
+  targets: ScopedTarget[],
+  context: TargetScopeContext,
+): string[] {
+  const promotionIds = new Map<string, string>();
+  for (const target of targets) {
+    const promotionId = String(target.promotion_id ?? "").trim();
+    const normalizedPromotionId = normalize(promotionId);
+    if (normalizedPromotionId && !promotionIds.has(normalizedPromotionId)) {
+      promotionIds.set(normalizedPromotionId, promotionId);
+    }
+  }
+
+  return Array.from(promotionIds).flatMap(([normalizedId, promotionId]) => {
+    const target = findApplicableTarget(targets, context, promotionId);
+    return normalize(target?.promotion_id) === normalizedId ? [promotionId] : [];
+  });
+}
+
 export function matchesPromotionTarget(
   promotion: { target_type?: unknown; target_value?: unknown },
   context: TargetScopeContext,

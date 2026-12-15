@@ -20,7 +20,10 @@ import {
 } from "lucide-react";
 import Swal from "sweetalert2";
 import { getAdminSalarySummaryReportAction } from "@/app/dashboard/actions";
-import { getSalaryPeriodForMonth } from "@/utils/salary-period";
+import {
+  getMostRecentCompletedLegacyPgCycle,
+  getSalaryPeriodForMonth,
+} from "@/utils/salary-period";
 import { calculatePayrollAccountingAmounts } from "@/utils/payroll-accounting";
 import {
   getApprovedPayrollKpiReportAction,
@@ -57,6 +60,9 @@ export default function AdminSalarySummaryPage() {
   const [payrollPeriodMode, setPayrollPeriodMode] = useState<
     "DAILY" | "MONTHLY"
   >("MONTHLY");
+  const [payrollCycleFilter, setPayrollCycleFilter] = useState<
+    "ALL" | "STANDARD" | "LEGACY_PG_3_DAY"
+  >("STANDARD");
   const [adjustments, setAdjustments] = useState<
     Record<string, PayrollAdjustment>
   >({});
@@ -76,8 +82,29 @@ export default function AdminSalarySummaryPage() {
   const [searchKeyword, setSearchKeyword] = useState<string>("");
 
   const handlePayrollPeriodModeChange = (mode: "DAILY" | "MONTHLY") => {
+    if (mode === "MONTHLY" && payrollCycleFilter === "LEGACY_PG_3_DAY") {
+      return;
+    }
     setPayrollPeriodMode(mode);
     if (mode === "MONTHLY" && selectedMonth) {
+      const period = getSalaryPeriodForMonth(selectedMonth);
+      setStartDate(period.payrollStartDate);
+      setEndDate(period.payrollEndDate);
+    }
+  };
+
+  const handlePayrollCycleFilterChange = (
+    cycle: "ALL" | "STANDARD" | "LEGACY_PG_3_DAY",
+  ) => {
+    setPayrollCycleFilter(cycle);
+    setSelectedEmployeeId("ALL");
+    if (cycle === "LEGACY_PG_3_DAY") {
+      const period = getMostRecentCompletedLegacyPgCycle();
+      setPayrollPeriodMode("DAILY");
+      setStartDate(period.startDate);
+      setEndDate(period.endDate);
+    } else if (cycle === "STANDARD" && selectedMonth) {
+      setPayrollPeriodMode("MONTHLY");
       const period = getSalaryPeriodForMonth(selectedMonth);
       setStartDate(period.payrollStartDate);
       setEndDate(period.payrollEndDate);
@@ -166,6 +193,9 @@ export default function AdminSalarySummaryPage() {
       const matchesEmployee =
         selectedEmployeeId === "ALL" ||
         String(item.userId) === selectedEmployeeId;
+      const matchesPayrollCycle =
+        payrollCycleFilter === "ALL" ||
+        (item.payrollCycle || "STANDARD") === payrollCycleFilter;
       const matchesSearch =
         !kw ||
         [
@@ -181,13 +211,21 @@ export default function AdminSalarySummaryPage() {
             .toLowerCase()
             .includes(kw),
         );
-      return matchesEmployee && matchesSearch;
+      return matchesEmployee && matchesPayrollCycle && matchesSearch;
     });
     setFilteredData(filtered);
-  }, [searchKeyword, selectedEmployeeId, dataList]);
+  }, [searchKeyword, selectedEmployeeId, payrollCycleFilter, dataList]);
 
   const employeeOptions = Array.from(
-    new Map(dataList.map((item) => [String(item.userId), item])).values(),
+    new Map(
+      dataList
+        .filter(
+          (item) =>
+            payrollCycleFilter === "ALL" ||
+            (item.payrollCycle || "STANDARD") === payrollCycleFilter,
+        )
+        .map((item) => [String(item.userId), item]),
+    ).values(),
   );
 
   const getAdjustment = (item: any): PayrollAdjustment =>
@@ -661,12 +699,35 @@ export default function AdminSalarySummaryPage() {
               <button
                 type="button"
                 onClick={() => handlePayrollPeriodModeChange("MONTHLY")}
+                disabled={payrollCycleFilter === "LEGACY_PG_3_DAY"}
                 aria-pressed={payrollPeriodMode === "MONTHLY"}
-                className={`rounded-md px-3 py-1.5 font-bold ${payrollPeriodMode === "MONTHLY" ? "bg-blue-800 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+                className={`rounded-md px-3 py-1.5 font-bold disabled:cursor-not-allowed disabled:opacity-40 ${payrollPeriodMode === "MONTHLY" ? "bg-blue-800 text-white" : "text-slate-600 hover:bg-slate-100"}`}
               >
                 รอบค่าใช้จ่าย (16–15)
               </button>
             </div>
+
+            <label className="flex items-center gap-1.5 font-bold text-slate-600">
+              รอบจ่าย
+              <select
+                value={payrollCycleFilter}
+                onChange={(event) =>
+                  handlePayrollCycleFilterChange(
+                    event.target.value as
+                      | "ALL"
+                      | "STANDARD"
+                      | "LEGACY_PG_3_DAY",
+                  )
+                }
+                className="px-2.5 py-1.5 border border-slate-200 rounded-xl bg-slate-50 text-xs font-bold"
+              >
+                <option value="STANDARD">รอบปกติ (16–15)</option>
+                <option value="LEGACY_PG_3_DAY">
+                  PG เดิม (ศุกร์–อาทิตย์)
+                </option>
+                <option value="ALL">ทุกกลุ่ม</option>
+              </select>
+            </label>
 
             {payrollPeriodMode === "MONTHLY" ? (
               <label className="flex items-center gap-1.5 font-bold text-slate-600">
@@ -685,7 +746,7 @@ export default function AdminSalarySummaryPage() {
                 </span>
               </label>
             ) : (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Calendar size={14} className="text-slate-400" />
                 <input
                   type="date"
@@ -700,6 +761,11 @@ export default function AdminSalarySummaryPage() {
                   onChange={(e) => setEndDate(e.target.value)}
                   className="px-2.5 py-1.5 border border-slate-200 rounded-xl bg-slate-50 text-xs font-bold"
                 />
+                {payrollCycleFilter === "LEGACY_PG_3_DAY" && (
+                  <span className="text-[10px] font-bold text-purple-700">
+                    รอบ PG เดิม: เลือกช่วงศุกร์–อาทิตย์; ค่าแรงและคอมมิชชั่นคิดในช่วงนี้
+                  </span>
+                )}
               </div>
             )}
 

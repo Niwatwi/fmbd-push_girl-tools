@@ -13,7 +13,10 @@ const loaded = new Module(filename, module);
 loaded.filename = filename;
 loaded.paths = module.paths;
 loaded._compile(compiled, filename);
-const { getSalaryPeriodForMonth } = loaded.exports;
+const {
+    getMostRecentCompletedLegacyPgCycle,
+    getSalaryPeriodForMonth,
+} = loaded.exports;
 const wageFilename = path.resolve(__dirname, "../utils/attendance-wages.ts");
 const wageSource = require("node:fs").readFileSync(wageFilename, "utf8");
 const wageCompiled = typescript.transpileModule(wageSource, {
@@ -59,6 +62,17 @@ test("salary period and commission month cross the year boundary", () => {
         commissionEndDate: "2025-12-31",
         kpiPeriodMonth: "2026-01-01",
     });
+});
+
+test("legacy PG pay window is the most recently completed Friday to Sunday", () => {
+    assert.deepEqual(
+        getMostRecentCompletedLegacyPgCycle(new Date("2026-12-13T04:00:00Z")),
+        { startDate: "2026-12-11", endDate: "2026-12-13" },
+    );
+    assert.deepEqual(
+        getMostRecentCompletedLegacyPgCycle(new Date("2026-12-11T04:00:00Z")),
+        { startDate: "2026-12-04", endDate: "2026-12-06" },
+    );
 });
 
 test("monthly salary is assigned once across attendance logs", () => {

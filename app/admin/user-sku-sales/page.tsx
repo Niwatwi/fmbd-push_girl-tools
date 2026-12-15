@@ -198,6 +198,9 @@ export default function AdminUserSkuSalesPage() {
               creditedSales: commissionDetail?.creditedSales ?? null,
               achievementPercent: commissionDetail?.achievementPercent ?? null,
               targetPeriod: commissionDetail?.targetPeriod ?? null,
+              planTargetQty: commissionDetail?.planTargetQty ?? null,
+              planCreditedSales: commissionDetail?.planCreditedSales ?? null,
+              campaignName: commissionDetail?.campaignName || "",
               baseWage: dailyBaseWage,
               commission: dailyCommission,
               totalExpense: dailyTotalExpense,
@@ -238,6 +241,9 @@ export default function AdminUserSkuSalesPage() {
           salesAmount: 0,
           targetQty: 0,
           creditedSales: 0,
+          planTargetQty: 0,
+          planCreditedSales: 0,
+          hasPlanTarget: false,
           hasTarget: false,
           baseWage: 0,
           commission: 0,
@@ -251,6 +257,13 @@ export default function AdminUserSkuSalesPage() {
           group.hasTarget = true;
         }
         group.creditedSales += Number(day.creditedSales || 0);
+        if (day.planTargetQty !== null) {
+          group.planTargetQty += Number(day.planTargetQty || 0);
+          group.hasPlanTarget = true;
+        }
+        if (day.planCreditedSales !== null) {
+          group.planCreditedSales += Number(day.planCreditedSales || 0);
+        }
         group.baseWage += Number(day.baseWage || 0);
         group.commission += Number(day.commission || 0);
         group.expensesAvailable &&= day.totalExpense !== null;
@@ -347,7 +360,9 @@ export default function AdminUserSkuSalesPage() {
         { header: "SKU บริษัท", key: "skuCode", width: 20 },
         { header: "จำนวนขาย", key: "quantity", width: 14 },
         { header: "ยอดขาย (บาท)", key: "salesAmount", width: 18 },
-        { header: "Target (ชิ้น)", key: "targetQty", width: 15 },
+        { header: "Target รอบสาขา (ชิ้น)", key: "targetQty", width: 19 },
+        { header: "Target แผน (ชิ้น)", key: "planTargetQty", width: 17 },
+        { header: "ยอดสะสมแผน", key: "planCreditedSales", width: 17 },
         { header: "ทำได้ (%)", key: "achievementPercent", width: 14 },
         { header: "ค่าแรง (บาท)", key: "baseWage", width: 16 },
         { header: "คอมมิชชั่น (บาท)", key: "commission", width: 18 },
@@ -391,6 +406,8 @@ export default function AdminUserSkuSalesPage() {
             quantity: day.salesQty,
             salesAmount: day.salesAmount,
             targetQty: day.targetQty,
+            planTargetQty: day.planTargetQty,
+            planCreditedSales: day.planCreditedSales,
             achievementPercent: day.achievementPercent,
             baseWage: day.baseWage,
             commission: day.commission,
@@ -406,6 +423,10 @@ export default function AdminUserSkuSalesPage() {
           quantity: group.salesQty,
           salesAmount: group.salesAmount,
           targetQty: group.hasTarget ? group.targetQty : null,
+          planTargetQty: group.hasPlanTarget ? group.planTargetQty : null,
+          planCreditedSales: group.hasPlanTarget
+            ? group.planCreditedSales
+            : null,
           achievementPercent: group.achievementPercent,
           baseWage: group.expensesAvailable ? group.baseWage : null,
           commission: group.expensesAvailable ? group.commission : null,
@@ -502,9 +523,11 @@ export default function AdminUserSkuSalesPage() {
         { header: "สาขา", key: "storeName", width: 28 },
         { header: "จำนวนขาย", key: "salesQty", width: 14 },
         { header: "ยอดขาย (บาท)", key: "salesAmount", width: 18 },
-        { header: "Target (ชิ้น)", key: "targetQty", width: 15 },
-        { header: "ยอดนับ Target", key: "creditedSales", width: 16 },
+        { header: "Target รอบสาขา (ชิ้น)", key: "targetQty", width: 19 },
+        { header: "ยอดสะสม Target (ช่วงที่เลือก)", key: "creditedSales", width: 25 },
         { header: "ทำได้ (%)", key: "achievementPercent", width: 14 },
+        { header: "Target แผน (ชิ้น)", key: "planTargetQty", width: 17 },
+        { header: "ยอดสะสมแผน", key: "planCreditedSales", width: 17 },
         { header: "คอมมิชชั่น (บาท)", key: "commission", width: 18 },
         { header: "รอบ Target", key: "targetPeriod", width: 16 },
         { header: "สถานะ", key: "status", width: 32 },
@@ -521,6 +544,8 @@ export default function AdminUserSkuSalesPage() {
             targetQty: day.targetQty,
             creditedSales: day.creditedSales,
             achievementPercent: day.achievementPercent,
+            planTargetQty: day.planTargetQty,
+            planCreditedSales: day.planCreditedSales,
             commission: day.commission,
             targetPeriod:
               day.targetPeriod === "MONTHLY"
@@ -528,15 +553,28 @@ export default function AdminUserSkuSalesPage() {
                 : day.targetPeriod === "DAILY"
                   ? "รายวัน"
                   : "-",
-            status: !item.expenseAvailable
-              ? "ไม่พบข้อมูลลงเวลา/คอมมิชชั่น"
-              : day.commission === null
-                ? "ไม่มีข้อมูลคอมมิชชั่นสำหรับวันนี้"
-                : day.targetQty === null
-                  ? "ไม่มีข้อมูล Target สำหรับวันนี้"
-                  : day.achievementPercent >= 100
-                    ? "ถึง Target"
-                    : "ยังไม่ถึง Target",
+            status: [
+              day.campaignName,
+              day.targetPeriod === "MONTHLY"
+                ? "รายเดือน · สะสมช่วงที่เลือก"
+                : day.targetPeriod === "DAILY"
+                  ? "รายวัน"
+                  : "",
+              day.planTargetQty !== null
+                ? `ปิดรอบแผน ${Number(day.planTargetQty).toLocaleString()} ชิ้น`
+                : "",
+              !item.expenseAvailable
+                ? "ไม่พบข้อมูลลงเวลา/คอมมิชชั่น"
+                : day.commission === null
+                  ? "ไม่มีข้อมูลคอมมิชชั่นสำหรับวันนี้"
+                  : day.targetQty === null
+                    ? "ไม่มีข้อมูล Target สำหรับวันนี้"
+                    : day.achievementPercent >= 100
+                      ? "ถึง Target"
+                      : "ยังไม่ถึง Target",
+            ]
+              .filter(Boolean)
+              .join(" · "),
           });
         });
       });
@@ -862,7 +900,8 @@ export default function AdminUserSkuSalesPage() {
               ยอดขายรายวัน / User เทียบ Target และคอมมิชชั่น
             </h2>
             <span className="text-xs text-slate-500">
-              คอมมิชชั่นรอบรายเดือนแสดงในวันที่ปิดยอดของรอบ
+              Target รายเดือนแสดงยอดต่อสาขาและยอดสะสมในช่วงที่เลือก ส่วน Target
+              แผนและคอมมิชชั่นจะแสดงเมื่อปิดรอบ
             </span>
           </div>
           <div className="max-h-[55vh] overflow-auto">
@@ -875,9 +914,11 @@ export default function AdminUserSkuSalesPage() {
                     "สาขา",
                     "จำนวนขาย",
                     "ยอดขาย (บาท)",
-                    "Target",
-                    "ยอดนับ Target",
+                    "Target รอบสาขา",
+                    "ยอดสะสม Target (ช่วงที่เลือก)",
                     "ทำได้ (%)",
+                    "Target แผน",
+                    "ยอดสะสมแผน",
                     "คอมมิชชั่น (บาท)",
                     "รอบ Target / สถานะ",
                   ].map((label) => (
@@ -933,6 +974,16 @@ export default function AdminUserSkuSalesPage() {
                           : `${day.achievementPercent.toFixed(2)}%`}
                       </td>
                       <td className="border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono">
+                        {day.planTargetQty === null
+                          ? "-"
+                          : Number(day.planTargetQty).toLocaleString()}
+                      </td>
+                      <td className="border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono">
+                        {day.planCreditedSales === null
+                          ? "-"
+                          : Number(day.planCreditedSales).toLocaleString()}
+                      </td>
+                      <td className="border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono">
                         {day.commission === null
                           ? "-"
                           : Number(day.commission).toLocaleString()}
@@ -944,7 +995,7 @@ export default function AdminUserSkuSalesPage() {
                             ? "ไม่มีข้อมูลคอมมิชชั่นสำหรับวันนี้"
                             : day.targetQty === null
                               ? "ไม่มีข้อมูล Target"
-                              : `${day.targetPeriod === "MONTHLY" ? "รายเดือน · ปิดรอบ" : "รายวัน"} · ${day.achievementPercent >= 100 ? "ถึง Target" : "ยังไม่ถึง Target"}`}
+                              : `${day.campaignName ? `${day.campaignName} · ` : ""}${day.targetPeriod === "MONTHLY" ? "รายเดือน · สะสมช่วงที่เลือก" : "รายวัน"}${day.planTargetQty !== null ? ` · ปิดรอบแผน ${Number(day.planTargetQty).toLocaleString()} ชิ้น` : ""} · ${day.achievementPercent >= 100 ? "ถึง Target" : "ยังไม่ถึง Target"}`}
                       </td>
                     </tr>
                   )),
@@ -955,7 +1006,7 @@ export default function AdminUserSkuSalesPage() {
                   ) && (
                     <tr>
                       <td
-                        colSpan={10}
+                        colSpan={12}
                         className="p-8 text-center font-medium text-slate-500"
                       >
                         ไม่พบยอดขายรายวันตามเงื่อนไขที่เลือก

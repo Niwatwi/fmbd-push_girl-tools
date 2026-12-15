@@ -38,6 +38,7 @@ type ManagedUser = {
   email: string;
   phone: string | null;
   employment_type?: string | null;
+  payroll_cycle?: "STANDARD" | "LEGACY_PG_3_DAY";
   image_url: string | null;
   is_active: boolean;
 };
@@ -56,6 +57,7 @@ const empty = {
   email: "",
   phone: "",
   employmentType: "",
+  payrollCycle: "STANDARD" as "STANDARD" | "LEGACY_PG_3_DAY",
   password: "",
   avatarBase64: "",
 };
@@ -129,6 +131,7 @@ export default function ManagedUsersPage() {
       email: user.email || "",
       phone: user.phone || "",
       employmentType: user.employment_type || "",
+      payrollCycle: user.payroll_cycle || "STANDARD",
     });
     setMessage("");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -158,12 +161,18 @@ export default function ManagedUsersPage() {
           email: form.email,
           phone: form.phone,
           employmentType: form.employmentType,
+          payrollCycle: form.payrollCycle,
           avatarBase64: form.avatarBase64,
         })
       : await createManagedUserAction({
           ...form,
           kpiRegion: form.kpiRegion,
           companyTag,
+          payrollCycle:
+            form.payrollCycle ||
+            (companyTag.toUpperCase() === "PG"
+              ? "LEGACY_PG_3_DAY"
+              : "STANDARD"),
         });
     if (result.success) {
       resetForm();
@@ -380,6 +389,10 @@ export default function ManagedUsersPage() {
                         ...current,
                         area: group.area,
                         companyTag: group.companyTag || current.companyTag,
+                        payrollCycle:
+                          group.companyTag?.toUpperCase() === "PG"
+                            ? "LEGACY_PG_3_DAY"
+                            : "STANDARD",
                       }));
                     }
                   }}
@@ -464,6 +477,10 @@ export default function ManagedUsersPage() {
                     setForm((current) => ({
                       ...current,
                       companyTag: event.target.value,
+                      payrollCycle:
+                        event.target.value === "PG"
+                          ? "LEGACY_PG_3_DAY"
+                          : "STANDARD",
                       kpiRegion:
                         event.target.value === "BA_SUPERVISOR" ||
                         event.target.value === "SUPERVISOR"
@@ -505,6 +522,26 @@ export default function ManagedUsersPage() {
               </label>
               {field("phone", "โทรศัพท์", "tel")}
               {field("employmentType", "ประเภทการจ้างงาน")}
+              <label className="space-y-1 text-xs font-bold">
+                <span>รอบจ่าย</span>
+                <select
+                  className={inputClass}
+                  value={form.payrollCycle}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      payrollCycle: event.target.value as
+                        | "STANDARD"
+                        | "LEGACY_PG_3_DAY",
+                    }))
+                  }
+                >
+                  <option value="STANDARD">รอบปกติ (16–15)</option>
+                  <option value="LEGACY_PG_3_DAY">
+                    PG เดิม (รอบศุกร์–อาทิตย์ ทุก 3 วัน)
+                  </option>
+                </select>
+              </label>
             </div>
           </section>
 
