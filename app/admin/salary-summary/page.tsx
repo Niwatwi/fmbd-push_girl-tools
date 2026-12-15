@@ -61,6 +61,15 @@ function createWatermarkBase64() {
   return canvas.toDataURL("image/png").split(",")[1];
 }
 
+function getPrintOutDate() {
+  return new Intl.DateTimeFormat("th-TH", {
+    timeZone: "Asia/Bangkok",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(new Date());
+}
+
 async function exportBrandedWorkbook({
   sheetName,
   title,
@@ -94,10 +103,14 @@ async function exportBrandedWorkbook({
   worksheet.headerFooter.oddFooter =
     `&L${COMPANY_BRANDING.nameEnglish}&RPage &P of &N`;
 
-  worksheet.mergeCells(1, 3, 1, headers.length);
+  const printDateColumn = Math.max(8, headers.length - 3);
+  worksheet.mergeCells(1, 3, 1, printDateColumn - 1);
+  worksheet.mergeCells(1, printDateColumn, 1, headers.length);
   worksheet.mergeCells(2, 3, 2, headers.length);
   worksheet.mergeCells(3, 3, 3, headers.length);
   worksheet.getCell("C1").value = COMPANY_BRANDING.nameThai;
+  worksheet.getCell(1, printDateColumn).value =
+    `Print Out: ${getPrintOutDate()}`;
   worksheet.getCell("C2").value = COMPANY_BRANDING.nameEnglish;
   worksheet.getCell("C3").value = [
     COMPANY_BRANDING.headOffice,
@@ -105,6 +118,14 @@ async function exportBrandedWorkbook({
     COMPANY_BRANDING.contact,
   ].join("\n");
   worksheet.getCell("C1").font = { bold: true, size: 15, color: { argb: "17365D" } };
+  worksheet.getCell(1, printDateColumn).font = {
+    size: 9,
+    color: { argb: "475569" },
+  };
+  worksheet.getCell(1, printDateColumn).alignment = {
+    horizontal: "right",
+    vertical: "middle",
+  };
   worksheet.getCell("C2").font = { bold: true, size: 11, color: { argb: "334155" } };
   worksheet.getCell("C3").font = { size: 9, color: { argb: "475569" } };
   worksheet.getCell("C3").alignment = { vertical: "middle", wrapText: true };
@@ -130,12 +151,17 @@ async function exportBrandedWorkbook({
   headerRow.fill = {
     type: "pattern",
     pattern: "solid",
-    fgColor: { argb: "1E3A8A" },
+    fgColor: { argb: "FF131B6C" },
   };
   headerRow.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
 
   rows.forEach((row) => {
     const worksheetRow = worksheet.addRow(row);
+    worksheetRow.fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FFEAF4FF" },
+    };
     worksheetRow.eachCell((cell) => {
       cell.border = {
         top: { style: "thin", color: { argb: "CBD5E1" } },
@@ -230,6 +256,7 @@ export default function AdminSalarySummaryPage() {
   const [savingAdjustments, setSavingAdjustments] = useState(false);
   const [adjustmentLoadError, setAdjustmentLoadError] = useState("");
   const [printKind, setPrintKind] = useState<AccountingPrintKind | null>(null);
+  const [printOutDate, setPrintOutDate] = useState("");
   const [kpiReportRows, setKpiReportRows] = useState<any[]>([]);
   const [loadingKpiReport, setLoadingKpiReport] = useState(false);
 
@@ -513,9 +540,34 @@ export default function AdminSalarySummaryPage() {
     }
   };
 
-  const printAccountingDocument = (kind: AccountingPrintKind) => {
+  const startBrandedPrint = (kind: AccountingPrintKind) => {
     setPrintKind(kind);
-    window.setTimeout(() => window.print(), 100);
+    setPrintOutDate(getPrintOutDate());
+    let hasStartedPrint = false;
+    const openPrintDialog = () => {
+      if (hasStartedPrint) return;
+      hasStartedPrint = true;
+      window.setTimeout(() => window.print(), 150);
+    };
+    const showLogoError = () => {
+      setPrintKind(null);
+      Swal.fire(
+        "โหลดโลโก้ไม่สำเร็จ",
+        "ไม่สามารถโหลดโลโก้บริษัทสำหรับเอกสารพิมพ์ได้",
+        "error",
+      );
+    };
+    const logo = new Image();
+    logo.onload = openPrintDialog;
+    logo.onerror = showLogoError;
+    logo.src = "/rvp.png";
+    if (logo.complete) {
+      if (logo.naturalWidth > 0) {
+        openPrintDialog();
+      } else {
+        showLogoError();
+      }
+    }
   };
 
   const printKpiReport = async () => {
@@ -525,8 +577,7 @@ export default function AdminSalarySummaryPage() {
       Swal.fire("ไม่มีข้อมูล", "ไม่พบ KPI ที่อนุมัติในตัวกรองนี้", "info");
       return;
     }
-    setPrintKind("KPI");
-    window.setTimeout(() => window.print(), 100);
+    startBrandedPrint("KPI");
   };
 
   // ตัวเลขสรุปรวมทั้งหมด
@@ -630,7 +681,7 @@ export default function AdminSalarySummaryPage() {
             inset: 0;
             width: 100%;
             padding: 5mm;
-            background: #fff !important;
+            background: #eaf4ff !important;
             color: #111827 !important;
             font-size: 9px !important;
             -webkit-print-color-adjust: exact;
@@ -655,11 +706,12 @@ export default function AdminSalarySummaryPage() {
             z-index: 1;
           }
           .accounting-company-header {
-            display: flex;
-            align-items: center;
-            justify-content: center;
+            display: grid;
+            grid-template-columns: 62px minmax(0, 1fr) auto;
+            align-items: start;
             gap: 12px;
             margin-bottom: 10px;
+            width: 100%;
           }
           .accounting-company-header img {
             width: 62px;
@@ -667,8 +719,15 @@ export default function AdminSalarySummaryPage() {
             object-fit: contain;
           }
           .accounting-company-details {
-            text-align: center;
+            text-align: left;
             line-height: 1.45;
+          }
+          .accounting-print-date {
+            padding-top: 2px;
+            text-align: right;
+            white-space: nowrap;
+            font-size: 8px;
+            font-weight: 700;
           }
           .accounting-company-name-th {
             font-size: 12px;
@@ -711,6 +770,16 @@ export default function AdminSalarySummaryPage() {
             border: 1px solid #64748b !important;
             color: #111827 !important;
             padding: 5px !important;
+          }
+          .accounting-print thead th {
+            background-color: #131b6c !important;
+            color: #ffffff !important;
+          }
+          .accounting-print tbody td {
+            background-color: #eaf4ff !important;
+          }
+          .accounting-print tfoot th {
+            background-color: #dceaff !important;
           }
           .accounting-signatures {
             display: grid;
@@ -772,13 +841,13 @@ export default function AdminSalarySummaryPage() {
                 : "บันทึกค่าใช้จ่าย/หมายเหตุ"}
             </button>
             <button
-              onClick={() => printAccountingDocument("WAGE")}
+              onClick={() => startBrandedPrint("WAGE")}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition cursor-pointer shadow-xs"
             >
               <Printer size={14} /> พิมพ์สรุปค่าแรง
             </button>
             <button
-              onClick={() => printAccountingDocument("COMMISSION")}
+              onClick={() => startBrandedPrint("COMMISSION")}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-xl transition cursor-pointer shadow-xs"
             >
               <Printer size={14} /> พิมพ์ค่าคอมมิชชั่น
@@ -1172,7 +1241,11 @@ export default function AdminSalarySummaryPage() {
         {printKind && (
           <section className="accounting-print">
             <header className="accounting-company-header">
-              <img src="/rvp.png" alt="Riverpro Intertrade logo" />
+              <img
+                className="accounting-company-logo"
+                src="/rvp.png"
+                alt="Riverpro Intertrade logo"
+              />
               <div className="accounting-company-details">
                 <div className="accounting-company-name-th">
                   {COMPANY_BRANDING.nameThai}
@@ -1190,6 +1263,9 @@ export default function AdminSalarySummaryPage() {
                   {COMPANY_BRANDING.contact}
                 </div>
               </div>
+              <time className="accounting-print-date">
+                Print Out: {printOutDate}
+              </time>
             </header>
             <h1 className="mb-1 text-center text-lg font-bold">
               {printKind === "WAGE"
