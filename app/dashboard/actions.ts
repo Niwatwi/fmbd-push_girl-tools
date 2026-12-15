@@ -32,6 +32,7 @@ import {
   recordMonthlyTargetProgress,
   type MonthlyTargetProgress,
 } from "@/utils/monthly-target-progress";
+import { deduplicateStoresByCode } from "@/utils/unique-stores";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 function getServerDatabase() {
@@ -531,9 +532,11 @@ export async function saveStoreTargetAction(payload: {
     } else if (scopeType === "STORE_CODE") {
       const { data: store, error } = await supabase
         .from("pg_stores")
-        .select("store_code, store_name")
+        .select("id, store_code, store_name")
         .eq("store_code", scopeValue)
         .eq("is_active", true)
+        .order("id", { ascending: true })
+        .limit(1)
         .maybeSingle();
       if (error) throw error;
       if (!store) throw new Error("ไม่พบสาขาที่เปิดใช้งาน");
@@ -704,10 +707,13 @@ export async function getAvailableStores() {
         "id, store_code, store_name, area, company_tag, account, is_active",
       )
       .eq("is_active", true)
-      .order("store_name", { ascending: true });
+      .order("id", { ascending: true });
 
     if (error) throw error;
-    return { success: true, data: data || [] };
+    const uniqueStores = deduplicateStoresByCode(data || []).sort((a, b) =>
+      String(a.store_name || "").localeCompare(String(b.store_name || ""), "th"),
+    );
+    return { success: true, data: uniqueStores };
   } catch (error: any) {
     console.error("Fetch available stores error:", error);
     return { success: false, data: [], message: error.message };
