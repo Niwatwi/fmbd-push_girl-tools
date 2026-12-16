@@ -189,6 +189,7 @@ export default function AdminUserSkuSalesPage() {
                     return {
                       product,
                       quantity: Number(sales?.quantity || 0),
+                      creditedQty: Number(sales?.creditedQty || 0),
                       amount: Number(sales?.amount || 0),
                     };
                   })
@@ -221,6 +222,7 @@ export default function AdminUserSkuSalesPage() {
               return {
                 product,
                 quantity: Number(sales?.quantity || 0),
+                creditedQty: Number(sales?.creditedQty || 0),
                 amount: Number(sales?.amount || 0),
               };
             })
@@ -325,6 +327,7 @@ export default function AdminUserSkuSalesPage() {
         products.map((product) => {
           const sales = item.salesBySku?.[getProductKey(product)];
           const salesQty = Number(sales?.quantity || 0);
+          const creditedQty = Number(sales?.creditedQty || 0);
           const salesAmount = Number(sales?.amount || 0);
           return {
             user: item.displayName || item.empId || "ไม่ระบุพนักงาน",
@@ -333,7 +336,7 @@ export default function AdminUserSkuSalesPage() {
             skuCode: getProductKey(product),
             salesQty,
             salesAmount,
-            unitPrice: salesQty > 0 ? salesAmount / salesQty : null,
+            unitPrice: creditedQty > 0 ? salesAmount / creditedQty : null,
           };
         }),
       ),
@@ -359,6 +362,7 @@ export default function AdminUserSkuSalesPage() {
         { header: "สินค้า", key: "productName", width: 38 },
         { header: "SKU บริษัท", key: "skuCode", width: 20 },
         { header: "จำนวนขาย", key: "quantity", width: 14 },
+        { header: "นับเข้า Target", key: "creditedQty", width: 16 },
         { header: "ยอดขาย (บาท)", key: "salesAmount", width: 18 },
         { header: "Target รอบสาขา (ชิ้น)", key: "targetQty", width: 19 },
         { header: "Target แผน (ชิ้น)", key: "planTargetQty", width: 17 },
@@ -390,12 +394,13 @@ export default function AdminUserSkuSalesPage() {
           });
           day.stores.forEach((store: any) => {
             pivot.addRow({ storeName: store.storeName || "ไม่ระบุสาขา" });
-            store.productLines.forEach(({ product, quantity, amount }: any) => {
+            store.productLines.forEach(({ product, quantity, creditedQty, amount }: any) => {
               pivot.addRow({
                 storeName: store.storeName || "ไม่ระบุสาขา",
                 productName: product.name,
                 skuCode: getProductKey(product),
                 quantity,
+                creditedQty,
                 salesAmount: amount,
               });
             });
@@ -588,10 +593,11 @@ export default function AdminUserSkuSalesPage() {
         { header: "Barcode", key: "barcode", width: 18 },
         { header: "สินค้า", key: "productName", width: 38 },
         { header: "จำนวนขาย", key: "quantity", width: 14 },
+        { header: "นับเข้า Target", key: "creditedQty", width: 16 },
         { header: "ยอดขาย (บาท)", key: "salesAmount", width: 18 },
       ];
       userSummaries.forEach((item) => {
-        item.productLines.forEach(({ product, quantity, amount }: any) => {
+        item.productLines.forEach(({ product, quantity, creditedQty, amount }: any) => {
           detail.addRow({
             empId: item.empId || "-",
             displayName: item.displayName || "-",
@@ -600,6 +606,7 @@ export default function AdminUserSkuSalesPage() {
             barcode: product.barcode,
             productName: product.name,
             quantity,
+            creditedQty,
             salesAmount: amount,
           });
         });
@@ -1051,6 +1058,9 @@ export default function AdminUserSkuSalesPage() {
                   <th className="border-b border-r border-slate-200 p-2 text-right">
                     จำนวนขาย
                   </th>
+                  <th className="border-b border-r border-slate-200 p-2 text-right">
+                    นับเข้า Target
+                  </th>
                   <th className="border-b border-r border-slate-200 bg-emerald-50 p-2 text-right">
                     ยอดขาย (บาท)
                   </th>
@@ -1085,7 +1095,7 @@ export default function AdminUserSkuSalesPage() {
                   <React.Fragment key={group.date}>
                     <tr className="bg-slate-200 font-black text-slate-800">
                       <td
-                        colSpan={15}
+                        colSpan={16}
                         className="border-b border-slate-300 p-2.5"
                       >
                         วันที่ {group.date}
@@ -1098,7 +1108,7 @@ export default function AdminUserSkuSalesPage() {
                         <tr className="bg-slate-100 font-bold text-slate-800">
                           <td className="border-b border-r border-slate-200 p-2"></td>
                           <td
-                            colSpan={14}
+                            colSpan={15}
                             className="border-b border-slate-200 p-2"
                           >
                             {item.displayName}{" "}
@@ -1115,14 +1125,14 @@ export default function AdminUserSkuSalesPage() {
                               <td className="border-b border-r border-slate-100 p-2"></td>
                               <td className="border-b border-r border-slate-100 p-2"></td>
                               <td
-                                colSpan={12}
+                                colSpan={13}
                                 className="border-b border-slate-100 p-2"
                               >
                                 {store.storeName || "ไม่ระบุสาขา"}
                               </td>
                             </tr>
                             {store.productLines.map(
-                              ({ product, quantity, amount }: any) => (
+                              ({ product, quantity, creditedQty, amount }: any) => (
                                 <tr
                                   key={`${group.date}-${item.userId}-${store.storeCode}-${getProductKey(product)}`}
                                   className="odd:bg-white even:bg-slate-50"
@@ -1140,6 +1150,9 @@ export default function AdminUserSkuSalesPage() {
                                   </td>
                                   <td className="border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono">
                                     {quantity.toLocaleString()}
+                                  </td>
+                                  <td className="border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono text-amber-700">
+                                    {Number(creditedQty || 0).toLocaleString()}
                                   </td>
                                   <td className="border-b border-r border-slate-100 bg-emerald-50/40 px-2 py-1.5 text-right font-mono">
                                     {amount.toLocaleString()}

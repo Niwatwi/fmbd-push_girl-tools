@@ -2781,7 +2781,13 @@ export async function getAdminUserSkuSalesReportAction(params?: {
 
     if (lastError) throw lastError;
 
-    const [userProfilesResult, profilesResult, storesResult, productsResult] =
+    const [
+      userProfilesResult,
+      profilesResult,
+      storesResult,
+      productsResult,
+      promotionsResult,
+    ] =
       await Promise.all([
         supabase
           .from("user_profiles")
@@ -2791,6 +2797,9 @@ export async function getAdminUserSkuSalesReportAction(params?: {
           .select("id, display_name, username, employee_id"),
         supabase.from("pg_stores").select("store_code, store_name"),
         supabase.from("products").select("*").order("id", { ascending: true }),
+        supabase
+          .from("promotions")
+          .select("*, items:promotion_items(*, products(barcode))"),
       ]);
 
     const userLookup = new Map<string, any>();
@@ -2820,6 +2829,13 @@ export async function getAdminUserSkuSalesReportAction(params?: {
       productCatalog = fallbackProducts.data || [];
     }
 
+    const promotionsById = new Map(
+      (promotionsResult.data || []).map((promotion: any) => [
+        String(promotion.id),
+        promotion,
+      ]),
+    );
+
     const productLookup = new Map<
       string,
       { key: string; barcode: string; skuCode: string; name: string }
@@ -2848,10 +2864,12 @@ export async function getAdminUserSkuSalesReportAction(params?: {
       skuCodeValue?: unknown,
       dailySales?: any,
       storeSales?: any,
+      creditFactorValue?: unknown,
     ) => {
       const barcode = String(barcodeValue ?? "").trim();
       const quantity = Number(quantityValue ?? 0);
       const price = Number(priceValue ?? 0);
+      const creditFactor = Number(creditFactorValue ?? 1);
       if (!barcode || !Number.isFinite(quantity)) return;
 
       if (!productLookup.has(barcode)) {
@@ -2878,10 +2896,16 @@ export async function getAdminUserSkuSalesReportAction(params?: {
       const productKey = productLookup.get(barcode)!.key;
       const current = user.salesBySku[productKey] || {
         quantity: 0,
+        creditedQty: 0,
         amount: 0,
       };
-      const amount = Number.isFinite(price) ? quantity * price : 0;
+      const creditedQty =
+        Number.isFinite(creditFactor) && creditFactor >= 0
+          ? quantity * creditFactor
+          : 0;
+      const amount = Number.isFinite(price) ? creditedQty * price : 0;
       current.quantity += quantity;
+      current.creditedQty += creditedQty;
       current.amount += amount;
       user.salesBySku[productKey] = current;
       user.totalSalesQty += quantity;
@@ -2893,9 +2917,11 @@ export async function getAdminUserSkuSalesReportAction(params?: {
       if (storeSales) {
         const storeProduct = storeSales[productKey] || {
           quantity: 0,
+          creditedQty: 0,
           amount: 0,
         };
         storeProduct.quantity += quantity;
+        storeProduct.creditedQty += creditedQty;
         storeProduct.amount += amount;
         storeSales[productKey] = storeProduct;
       }
@@ -2971,6 +2997,26 @@ export async function getAdminUserSkuSalesReportAction(params?: {
           ? report.products
           : [];
 
+      const linkedPromotionId = String(report.promotion_id || "").trim();
+      let matchedPromotion = linkedPromotionId
+        ? promotionsById.get(linkedPromotionId) || null
+        : null;
+      if (!matchedPromotion) {
+        matchedPromotion =
+          (promotionsResult.data || []).find((promotion: any) => {
+            if (
+              promotion.start_date &&
+              String(promotion.start_date) > reportDate
+            ) {
+              return false;
+            }
+            if (promotion.end_date && String(promotion.end_date) < reportDate) {
+              return false;
+            }
+            return true;
+          }) || null;
+      }
+
       if (productRows.length > 0) {
         for (const product of productRows) {
           if (
@@ -2978,6 +3024,32 @@ export async function getAdminUserSkuSalesReportAction(params?: {
           ) {
             continue;
           }
+          const barcode = String(product.barcode || "").trim();
+          const promotionForProduct =
+            matchedPromotion ||
+            (promotionsResult.data || []).find((promotion: any) => {
+              if (
+                promotion.start_date &&
+                String(promotion.start_date) > reportDate
+              ) {
+                return false;
+              }
+              if (promotion.end_date && String(promotion.end_date) < reportDate) {
+                return false;
+              }
+              return (promotion.items || []).some(
+                (item: any) =>
+                  String(item.item_scope || "OUR").toUpperCase() !==
+                    "COMPETITOR" &&
+                  String(item.products?.barcode || item.barcode || "").trim() ===
+                    barcode,
+              );
+            }) ||
+            null;
+          const creditFactor = getCurrentPromotionCreditFactor(
+            product,
+            promotionForProduct,
+          );
           addSale(
             user,
             product.barcode,
@@ -2987,6 +3059,7 @@ export async function getAdminUserSkuSalesReportAction(params?: {
             product.sku_code,
             dailySales,
             storeSales.salesBySku,
+            creditFactor,
           );
         }
       } else {
