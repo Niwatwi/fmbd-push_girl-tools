@@ -20,7 +20,10 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import Swal from "sweetalert2";
-import { getAdminSalarySummaryReportAction } from "@/app/dashboard/actions";
+import {
+  getAdminSalarySummaryReportAction,
+  getAdminUserSkuSalesReportAction,
+} from "@/app/dashboard/actions";
 import {
   getMostRecentCompletedLegacyPgCycle,
   getSalaryPeriodForMonth,
@@ -219,6 +222,81 @@ async function exportBrandedWorkbook({
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function addBaWorksheet(
+  workbook: ExcelJS.Workbook,
+  options: {
+    name: string;
+    title: string;
+    period: string;
+    headers: string[];
+    widths?: number[];
+  },
+) {
+  const worksheet = workbook.addWorksheet(options.name);
+  worksheet.columns = options.headers.map((header, index) => ({
+    width: options.widths?.[index] || Math.min(34, Math.max(12, header.length + 3)),
+  }));
+  worksheet.mergeCells(1, 1, 1, options.headers.length);
+  worksheet.mergeCells(2, 1, 2, options.headers.length);
+  worksheet.getCell("A1").value = options.title;
+  worksheet.getCell("A2").value = options.period;
+  worksheet.getCell("A1").font = { bold: true, size: 15, color: { argb: "17365D" } };
+  worksheet.getCell("A2").font = { size: 10, color: { argb: "475569" } };
+  worksheet.getCell("A1").alignment = { horizontal: "center" };
+  worksheet.getCell("A2").alignment = { horizontal: "center" };
+  const headerRow = worksheet.getRow(4);
+  options.headers.forEach((header, index) => {
+    headerRow.getCell(index + 1).value = header;
+  });
+  headerRow.height = 30;
+  headerRow.font = { bold: true, color: { argb: "FFFFFFFF" }, size: 9 };
+  headerRow.fill = {
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: "FF131B6C" },
+  };
+  headerRow.alignment = {
+    horizontal: "center",
+    vertical: "middle",
+    wrapText: true,
+  };
+  worksheet.views = [{ state: "frozen", ySplit: 4, showGridLines: false }];
+  worksheet.pageSetup = {
+    orientation: "landscape",
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    margins: {
+      left: 0.25,
+      right: 0.25,
+      top: 0.4,
+      bottom: 0.4,
+      header: 0.2,
+      footer: 0.2,
+    },
+  };
+  return worksheet;
+}
+
+function styleBaDataRow(row: ExcelJS.Row) {
+  row.eachCell((cell) => {
+    cell.border = {
+      top: { style: "thin", color: { argb: "CBD5E1" } },
+      left: { style: "thin", color: { argb: "CBD5E1" } },
+      bottom: { style: "thin", color: { argb: "CBD5E1" } },
+      right: { style: "thin", color: { argb: "CBD5E1" } },
+    };
+    cell.alignment = {
+      vertical: "middle",
+      horizontal: typeof cell.value === "number" ? "right" : "left",
+      wrapText: true,
+    };
+    if (typeof cell.value === "number") {
+      cell.numFmt = "#,##0.##;[Red]-#,##0.##;-";
+    }
+  });
 }
 
 function getEmployeeKey(item: any) {
@@ -655,6 +733,376 @@ export default function AdminSalarySummaryPage() {
     }
   };
 
+  const exportBaIncomeWorkbook = async () => {
+    if (payrollPeriodMode !== "MONTHLY" || !selectedMonth) return;
+
+    const baRows = accountingRows.filter(
+      (item) => String(item.companyTag || "").trim().toUpperCase() === "BA",
+    );
+    if (baRows.length === 0) {
+      Swal.fire("ไม่มีข้อมูล BA", "ไม่พบพนักงาน BA ในตัวกรองนี้", "info");
+      return;
+    }
+
+    try {
+      const commissionPeriod = getSalaryPeriodForMonth(selectedMonth);
+      const salesResult = await getAdminUserSkuSalesReportAction({
+        startDate: commissionPeriod.commissionStartDate,
+        endDate: commissionPeriod.commissionEndDate,
+      });
+      if (!salesResult.success) {
+        throw new Error(salesResult.message || "โหลดรายละเอียด commission ไม่สำเร็จ");
+      }
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = COMPANY_BRANDING.nameEnglish;
+      workbook.created = new Date();
+      const payrollDateRange = `${startDate.split("-").reverse().join("/")} - ${endDate.split("-").reverse().join("/")}`;
+      const periodLabel = `รอบค่าแรง ${startDate} ถึง ${endDate} | รอบ Commission ${commissionPeriod.commissionStartDate} ถึง ${commissionPeriod.commissionEndDate}`;
+      const payrollHeaders = [
+        "No.",
+        "BA Area Code",
+        "ชื่อ - นามสกุล",
+        "วันที่/งวดทำงาน",
+        "ค่าแรง/Day",
+        "รวมวันทำงาน",
+        "ค่าแรง",
+        "KPI",
+        "Commission",
+        "Total",
+        "หัก ณ ที่จ่าย 3%",
+        "ค่าใช้จ่ายอื่นๆ",
+        "รวมทำจ่ายทั้งสิ้น",
+        "หมายเหตุ",
+        "หมายเลขบัตรประชาชน",
+        "ที่อยู่ตามบัตรประชาชน",
+        "รหัสไปรษณีย์",
+        "บัญชีธนาคาร",
+        "สาขา",
+        "เลขที่บัญชี",
+      ];
+      const payrollSheet = addBaWorksheet(workbook, {
+        name: "BA RVI",
+        title: `สรุปค่าแรงพนักงาน BA ประจำเดือน ${selectedMonth}`,
+        period: periodLabel,
+        headers: payrollHeaders,
+        widths: [8, 15, 32, 24, 13, 14, 14, 12, 14, 14, 16, 15, 18, 24, 22, 38, 14, 18, 18, 22],
+      });
+      payrollSheet.getCell("A3").value =
+        "ข้อมูลเลขบัตรประชาชน ที่อยู่ และบัญชีธนาคารไม่ได้จัดเก็บในระบบ จึงเว้นว่างสำหรับฝ่ายบัญชี";
+      payrollSheet.getCell("A3").font = { italic: true, size: 9, color: { argb: "64748B" } };
+      payrollSheet.mergeCells(3, 1, 3, payrollHeaders.length);
+      const payrollValues = baRows.map((item, index) => [
+        index + 1,
+        getEmployeeKey(item),
+        String(item.displayName || ""),
+        payrollDateRange,
+        Number(item.baseSalaryRate || 0),
+        Number(item.workDaysCount || 0),
+        Number(item.totalDailyWage || 0),
+        Number(item.totalKpiAmount || 0),
+        Number(item.totalCommission || 0),
+        Number(item.taxableTotal || 0),
+        Number(item.withholdingTax || 0),
+        Number(item.adjustment.otherExpenses || 0),
+        Number(item.netPayable || 0),
+        String(item.adjustment.note || ""),
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+      ]);
+      payrollValues.forEach((values) => styleBaDataRow(payrollSheet.addRow(values)));
+      const payrollTotal = payrollSheet.addRow([
+        "",
+        "",
+        "Total",
+        "",
+        "",
+        baRows.reduce((sum, item) => sum + Number(item.workDaysCount || 0), 0),
+        baRows.reduce((sum, item) => sum + Number(item.totalDailyWage || 0), 0),
+        baRows.reduce((sum, item) => sum + Number(item.totalKpiAmount || 0), 0),
+        baRows.reduce((sum, item) => sum + Number(item.totalCommission || 0), 0),
+        baRows.reduce((sum, item) => sum + Number(item.taxableTotal || 0), 0),
+        baRows.reduce((sum, item) => sum + Number(item.withholdingTax || 0), 0),
+        baRows.reduce(
+          (sum, item) => sum + Number(item.adjustment.otherExpenses || 0),
+          0,
+        ),
+        baRows.reduce((sum, item) => sum + Number(item.netPayable || 0), 0),
+      ]);
+      payrollTotal.font = { bold: true };
+      styleBaDataRow(payrollTotal);
+
+      const commissionMonth = commissionPeriod.commissionStartDate.slice(0, 7);
+      const monthDays = new Date(
+        Number(commissionMonth.slice(0, 4)),
+        Number(commissionMonth.slice(5, 7)),
+        0,
+      ).getDate();
+      const commissionHeaders = [
+        "No.",
+        "Area",
+        "Name",
+        "วันทำงาน (งวดค่าแรง)",
+        "Target",
+        "Total",
+        "%Ach",
+        ...Array.from({ length: 31 }, (_, index) => String(index + 1)),
+        ">Target",
+        "Commission",
+      ];
+      const commissionSheet = addBaWorksheet(workbook, {
+        name: "BA Performance",
+        title: `สรุปค่าคอมมิชชั่น ประจำเดือน ${selectedMonth}`,
+        period: `ยอดขายที่นำมาคำนวณตามข้อมูล Commission ในระบบ (${commissionPeriod.commissionStartDate} ถึง ${commissionPeriod.commissionEndDate})`,
+        headers: commissionHeaders,
+        widths: [
+          8,
+          14,
+          32,
+          18,
+          13,
+          13,
+          12,
+          ...Array.from({ length: 31 }, () => 9),
+          12,
+          15,
+        ],
+      });
+      const commissionSummary = baRows.map((item, index) => {
+        const byDay = new Map<number, number>();
+        let target = 0;
+        let total = 0;
+        for (const detail of item.dailyBreakdown || []) {
+          const date = String(detail.date || "");
+          const day = Number(date.slice(8, 10));
+          const quantity = Number(detail.creditedSales || 0);
+          if (day > 0 && day <= monthDays) {
+            byDay.set(day, (byDay.get(day) || 0) + quantity);
+            total += quantity;
+          }
+          target += Number(detail.targetQty || 0);
+        }
+        return {
+          values: [
+            index + 1,
+            getEmployeeKey(item),
+            String(item.displayName || ""),
+            Number(item.workDaysCount || 0),
+            target,
+            total,
+            target > 0 ? total / target : 0,
+            ...Array.from({ length: 31 }, (_, day) => byDay.get(day + 1) || 0),
+            Math.max(0, total - target),
+            Number(item.totalCommission || 0),
+          ],
+          target,
+          total,
+        };
+      });
+      commissionSummary.forEach(({ values }) => {
+        const row = commissionSheet.addRow(values);
+        row.getCell(7).numFmt = "0.0%";
+        styleBaDataRow(row);
+      });
+      const commissionTotal = commissionSheet.addRow([
+        "",
+        "",
+        "Total",
+        "",
+        commissionSummary.reduce((sum, item) => sum + item.target, 0),
+        commissionSummary.reduce((sum, item) => sum + item.total, 0),
+        "",
+        ...Array.from({ length: 31 }, (_, day) =>
+          commissionSummary.reduce(
+            (sum, item) => sum + Number(item.values[7 + day] || 0),
+            0,
+          ),
+        ),
+        commissionSummary.reduce(
+          (sum, item) => sum + Number(item.values[38] || 0),
+          0,
+        ),
+        baRows.reduce((sum, item) => sum + Number(item.totalCommission || 0), 0),
+      ]);
+      commissionTotal.font = { bold: true };
+      styleBaDataRow(commissionTotal);
+
+      const salesByUserId = new Map(
+        (salesResult.data || []).map((item: any) => [
+          String(item.userId),
+          item,
+        ]),
+      );
+      const productByKey = new Map(
+        (salesResult.products || []).map((product: any) => [
+          String(product.key),
+          product,
+        ]),
+      );
+      const usedSheetNames = new Set(["BA RVI", "BA Performance"]);
+
+      baRows.forEach((item, index) => {
+        const employeeCode = getEmployeeKey(item) || `BA${index + 1}`;
+        const baseSheetName = `BA ${employeeCode}`.slice(0, 31);
+        let sheetName = baseSheetName;
+        let suffix = 2;
+        while (usedSheetNames.has(sheetName)) {
+          sheetName = `${baseSheetName.slice(0, 27)} ${suffix++}`;
+        }
+        usedSheetNames.add(sheetName);
+
+        const headers = [
+          "No.",
+          "Store Code / SKU Code",
+          "Store Name / Product",
+          "Daily TG",
+          "Day",
+          "Target",
+          "Total",
+          "%Ach",
+          ...Array.from({ length: 31 }, (_, day) => String(day + 1)),
+        ];
+        const worksheet = addBaWorksheet(workbook, {
+          name: sheetName,
+          title: `${employeeCode} - ${String(item.displayName || "")}`,
+          period: `สรุปยอดขาย/Commission เดือน ${commissionMonth} (${commissionPeriod.commissionStartDate} ถึง ${commissionPeriod.commissionEndDate})`,
+          headers,
+          widths: [8, 20, 36, 13, 10, 13, 13, 12, ...Array.from({ length: 31 }, () => 9)],
+        });
+        const employeeSales = salesByUserId.get(String(item.userId));
+        const stores = new Map<
+          string,
+          {
+            storeCode: string;
+            storeName: string;
+            products: Map<string, Map<number, number>>;
+          }
+        >();
+        for (const dayData of employeeSales?.dailySalesByDate || []) {
+          const day = Number(String(dayData.date || "").slice(8, 10));
+          if (!day || day > monthDays) continue;
+          for (const store of dayData.stores || []) {
+            const storeCode = String(store.storeCode || "");
+            const storeName = String(store.storeName || "");
+            const storeKey = `${storeCode}|${storeName}`;
+            if (!stores.has(storeKey)) {
+              stores.set(storeKey, {
+                storeCode,
+                storeName,
+                products: new Map(),
+              });
+            }
+            const storeEntry = stores.get(storeKey)!;
+            for (const [productKey, sale] of Object.entries(
+              store.salesBySku || {},
+            )) {
+              const quantity = Number((sale as any)?.quantity || 0);
+              if (!quantity) continue;
+              if (!storeEntry.products.has(productKey)) {
+                storeEntry.products.set(productKey, new Map());
+              }
+              const quantities = storeEntry.products.get(productKey)!;
+              quantities.set(day, (quantities.get(day) || 0) + quantity);
+            }
+          }
+        }
+
+        let lineNumber = 0;
+        const grandTotalByDay = Array(31).fill(0) as number[];
+        for (const store of stores.values()) {
+          const storeTotalByDay = Array(31).fill(0) as number[];
+          for (const quantities of store.products.values()) {
+            quantities.forEach((quantity, day) => {
+              storeTotalByDay[day - 1] += quantity;
+              grandTotalByDay[day - 1] += quantity;
+            });
+          }
+          const storeTotalQuantity = storeTotalByDay.reduce(
+            (sum, quantity) => sum + quantity,
+            0,
+          );
+          const storeRow = worksheet.addRow([
+            "",
+            store.storeCode,
+            store.storeName,
+            "",
+            "",
+            "",
+            storeTotalQuantity,
+            "",
+            ...storeTotalByDay,
+          ]);
+          storeRow.font = { bold: true, color: { argb: "17365D" } };
+          styleBaDataRow(storeRow);
+          for (const [productKey, quantities] of store.products) {
+            const product: any = productByKey.get(productKey);
+            const dailyQuantities = Array.from({ length: 31 }, (_, day) => {
+              const quantity = quantities.get(day + 1) || 0;
+              return quantity;
+            });
+            const total = dailyQuantities.reduce((sum, quantity) => sum + quantity, 0);
+            const row = worksheet.addRow([
+              ++lineNumber,
+              String(product?.skuCode || product?.barcode || productKey),
+              String(product?.name || productKey),
+              "",
+              "",
+              "",
+              total,
+              "",
+              ...dailyQuantities,
+            ]);
+            styleBaDataRow(row);
+          }
+        }
+        const grandTotal = worksheet.addRow([
+          "",
+          "",
+          "Grand Total",
+          "",
+          "",
+          "",
+          grandTotalByDay.reduce((sum, quantity) => sum + quantity, 0),
+          "",
+          ...grandTotalByDay,
+        ]);
+        grandTotal.font = { bold: true };
+        styleBaDataRow(grandTotal);
+        if (lineNumber === 0) {
+          worksheet.addRow([
+            "",
+            "",
+            "ไม่พบข้อมูลยอดขายรายสินค้าในงวด Commission นี้",
+          ]);
+        }
+      });
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `BA_Income_Summary_${selectedMonth}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      console.error("BA income workbook export failed:", error);
+      Swal.fire(
+        "Export ไม่สำเร็จ",
+        error instanceof Error ? error.message : "ไม่สามารถส่งออกแบบฟอร์มรายได้ BA ได้",
+        "error",
+      );
+    }
+  };
+
   return (
     <div className="min-h-screen bg-blue-800 text-slate-800 font-sans antialiased p-6">
       <style jsx global>{`
@@ -829,6 +1277,13 @@ export default function AdminSalarySummaryPage() {
               className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition cursor-pointer shadow-xs"
             >
               <Download size={14} /> Export สรุปรวม
+            </button>
+            <button
+              onClick={exportBaIncomeWorkbook}
+              disabled={loading || payrollPeriodMode !== "MONTHLY"}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-violet-700 hover:bg-violet-800 text-white text-xs font-bold rounded-xl transition cursor-pointer shadow-xs disabled:opacity-50"
+            >
+              <Download size={14} /> Export แบบฟอร์มรายได้ BA
             </button>
             <button
               onClick={saveAdjustments}
