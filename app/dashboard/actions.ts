@@ -3930,12 +3930,13 @@ export async function getCustomerFullActivityReport() {
 
     const normalized = (rows || []).map((row: any) => {
       const userId = row.user_id ?? row.userId ?? row.userID ?? "";
-      const storeCode = row.store_code ?? row.storeCode ?? "";
-      const attendanceMatch =
-        (row.attendance_log_id &&
-          attendanceRows.find(
+      const linkedAttendanceMatch = row.attendance_log_id
+        ? attendanceRows.find(
             (log: any) => String(log.id) === String(row.attendance_log_id),
-          )) ||
+          )
+        : null;
+      const attendanceMatch =
+        linkedAttendanceMatch ||
         attendanceRows.find(
           (log: any) => String(log.user_id) === String(userId),
         ) ||
@@ -3951,24 +3952,24 @@ export async function getCustomerFullActivityReport() {
         row.userName ??
         profileMatch?.display_name ??
         profileMatch?.username ??
-        attendanceMatch?.user_name ??
-        attendanceMatch?.display_name ??
         (userId ? `PG-${userId}` : "");
 
-      const resolvedStoreName =
-        row.store_name ??
-        row.storeName ??
-        attendanceMatch?.store_name ??
-        storeLookup.get(String(storeCode))?.store_name ??
-        "";
-
       const resolvedStoreCode =
-        row.store_code ?? row.storeCode ?? attendanceMatch?.store_code ?? "";
+        row.store_code ?? row.storeCode ?? linkedAttendanceMatch?.store_code ?? "";
+      const reportStore = storeLookup.get(String(resolvedStoreCode).trim());
+      const resolvedStoreName =
+        reportStore?.store_name ||
+        row.store_name ||
+        row.storeName ||
+        (linkedAttendanceMatch?.store_code === resolvedStoreCode
+          ? linkedAttendanceMatch?.store_name
+          : "") ||
+        (!resolvedStoreCode ? attendanceMatch?.store_name : "") ||
+        "";
       const resolvedStoreAccount =
         row.account ??
         row.store_account ??
-        attendanceMatch?.account ??
-        storeLookup.get(String(resolvedStoreCode).trim())?.account ??
+        reportStore?.account ??
         "";
 
       const directPhotoEntries: any[] = [];
