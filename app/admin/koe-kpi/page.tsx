@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, RefreshCw, X } from "lucide-react";
+import Swal from "sweetalert2";
 import {
   getKoeKpiApprovalsAction,
   reviewKoeKpiAction,
@@ -178,12 +179,34 @@ export default function KoeKpiApprovalPage() {
     void load();
   }, [month]);
   async function review(row: Row, approve: boolean) {
-    const note = window.prompt(
-      approve ? "หมายเหตุอนุมัติ (ถ้ามี)" : "เหตุผลที่ส่งกลับแก้ไข",
-    );
-    if (note === null || (!approve && note.trim().length < 3)) return;
+    const noteResult = await Swal.fire<string>({
+      title: approve ? "อนุมัติ KPI รายการนี้?" : "ส่ง KPI กลับแก้ไข?",
+      input: "textarea",
+      inputLabel: approve ? "หมายเหตุอนุมัติ (ถ้ามี)" : "เหตุผลที่ส่งกลับแก้ไข",
+      inputPlaceholder: approve
+        ? "ระบุหมายเหตุ (ถ้ามี)"
+        : "กรุณาระบุเหตุผลอย่างน้อย 3 ตัวอักษร",
+      inputAttributes: {
+        "aria-label": approve ? "หมายเหตุอนุมัติ" : "เหตุผลที่ส่งกลับแก้ไข",
+      },
+      showCancelButton: true,
+      confirmButtonText: approve ? "อนุมัติรายการ" : "ส่งกลับแก้ไข",
+      cancelButtonText: "ยกเลิก",
+      confirmButtonColor: approve ? "#047857" : "#dc2626",
+      inputValidator: (value) => {
+        if (!approve && value.trim().length < 3) {
+          return "กรุณาระบุเหตุผลอย่างน้อย 3 ตัวอักษร";
+        }
+      },
+    });
+    if (!noteResult.isConfirmed) return;
+
     setBusy(row.id);
-    const result = await reviewKoeKpiAction(row.id, approve, note);
+    const result = await reviewKoeKpiAction(
+      row.id,
+      approve,
+      String(noteResult.value || "").trim(),
+    );
     if (!result.success) setError(result.message);
     await load();
     setBusy(null);
