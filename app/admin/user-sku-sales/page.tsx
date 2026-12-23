@@ -36,6 +36,10 @@ const today = getLocalDateInputValue(new Date());
 const defaultExpensePeriod = getSalaryPeriodForMonth(today.slice(0, 7));
 const getProductKey = (product: any) =>
   product.key || product.skuCode || product.barcode;
+const roundSalesCount = (value: number | null | undefined) =>
+  value == null ? null : Math.round(value);
+const formatSalesCount = (value: number | null | undefined) =>
+  roundSalesCount(value)?.toLocaleString("th-TH") ?? "-";
 
 const USER_SKU_CHART_DIMENSIONS: ReportChartDimension[] = [
   { key: "user", label: "พนักงาน" },
@@ -412,7 +416,7 @@ export default function AdminUserSkuSalesPage() {
             salesAmount: day.salesAmount,
             targetQty: day.targetQty,
             planTargetQty: day.planTargetQty,
-            planCreditedSales: day.planCreditedSales,
+            planCreditedSales: roundSalesCount(day.planCreditedSales),
             achievementPercent: day.achievementPercent,
             baseWage: day.baseWage,
             commission: day.commission,
@@ -430,7 +434,7 @@ export default function AdminUserSkuSalesPage() {
           targetQty: group.hasTarget ? group.targetQty : null,
           planTargetQty: group.hasPlanTarget ? group.planTargetQty : null,
           planCreditedSales: group.hasPlanTarget
-            ? group.planCreditedSales
+            ? roundSalesCount(group.planCreditedSales)
             : null,
           achievementPercent: group.achievementPercent,
           baseWage: group.expensesAvailable ? group.baseWage : null,
@@ -547,10 +551,10 @@ export default function AdminUserSkuSalesPage() {
             salesQty: day.salesQty,
             salesAmount: day.salesAmount,
             targetQty: day.targetQty,
-            creditedSales: day.creditedSales,
+            creditedSales: roundSalesCount(day.creditedSales),
             achievementPercent: day.achievementPercent,
             planTargetQty: day.planTargetQty,
-            planCreditedSales: day.planCreditedSales,
+            planCreditedSales: roundSalesCount(day.planCreditedSales),
             commission: day.commission,
             targetPeriod:
               day.targetPeriod === "MONTHLY"
@@ -969,9 +973,7 @@ export default function AdminUserSkuSalesPage() {
                           : Number(day.targetQty).toLocaleString()}
                       </td>
                       <td className="border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono">
-                        {day.creditedSales === null
-                          ? "-"
-                          : Number(day.creditedSales).toLocaleString()}
+                        {formatSalesCount(day.creditedSales)}
                       </td>
                       <td
                         className={`border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono ${day.achievementPercent === null ? "text-slate-400" : day.achievementPercent >= 100 ? "font-bold text-emerald-700" : "text-amber-700"}`}
@@ -986,9 +988,7 @@ export default function AdminUserSkuSalesPage() {
                           : Number(day.planTargetQty).toLocaleString()}
                       </td>
                       <td className="border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono">
-                        {day.planCreditedSales === null
-                          ? "-"
-                          : Number(day.planCreditedSales).toLocaleString()}
+                        {formatSalesCount(day.planCreditedSales)}
                       </td>
                       <td className="border-b border-r border-slate-100 px-2 py-1.5 text-right font-mono">
                         {day.commission === null
