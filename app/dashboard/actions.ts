@@ -54,7 +54,12 @@ async function requireDashboardUserAccess(userId: number) {
     throw new Error("ไม่พบข้อมูลพนักงานที่ต้องการดู");
   const session = await getUserSession();
   if (!session) throw new Error("กรุณาเข้าสู่ระบบ");
-  if (session.role === "admin" || session.id === userId) return;
+  if (
+    session.role === "admin" ||
+    session.role === "dev" ||
+    session.id === userId
+  )
+    return;
   if (session.role !== "koe")
     throw new Error("กรุณาเข้าสู่ระบบด้วยบัญชีที่ได้รับอนุญาต");
 

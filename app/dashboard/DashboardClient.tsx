@@ -29,10 +29,17 @@ import { calculateSalesRevenue } from "@/utils/sales-revenue";
 
 interface DashboardClientProps {
   userId: number;
+  previewMode?: boolean;
+  previewStoreCode?: string;
 }
 
-export default function DashboardClient({ userId }: DashboardClientProps) {
+export default function DashboardClient({
+  userId,
+  previewMode = false,
+  previewStoreCode = "",
+}: DashboardClientProps) {
   const router = useRouter();
+  const previewHomePath = `/home?preview=1&storeCode=${encodeURIComponent(previewStoreCode)}`;
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -397,7 +404,9 @@ export default function DashboardClient({ userId }: DashboardClientProps) {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => router.push("/home")}
+              onClick={() =>
+                router.push(previewMode ? previewHomePath : "/home")
+              }
               className="p-1 hover:bg-blue-800 rounded-lg transition cursor-pointer"
             >
               <ArrowLeft size={20} />

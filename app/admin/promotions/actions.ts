@@ -189,7 +189,8 @@ export async function getPromotionByStoreAction(
   const session = await getUserSession();
   if (!session) throw new Error("กรุณาเข้าสู่ระบบ");
   const isAdmin = session.role === "admin";
-  if (!isAdmin && (!userId || session.id !== Number(userId))) {
+  const isDeveloper = session.role === "dev";
+  if (!isAdmin && !isDeveloper && (!userId || session.id !== Number(userId))) {
     throw new Error("ไม่มีสิทธิ์เข้าดูโปรโมชั่นนี้");
   }
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -210,12 +211,12 @@ export async function getPromotionByStoreAction(
     account?: unknown;
     company_tag?: unknown;
   } = {
-    user_id: isAdmin ? userId : session.id,
+    user_id: isAdmin || isDeveloper ? userId : session.id,
     store_code: authorizedStoreCode,
     company_tag: providedCompanyTags.find(Boolean),
   };
   let authorizedStaffGroup = "";
-  if (!isAdmin) {
+  if (!isAdmin && !isDeveloper) {
     const today = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Bangkok",
       year: "numeric",

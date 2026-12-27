@@ -10,6 +10,8 @@ import {
   getSalesVideoContextAction,
   saveSalesVideoAction,
 } from "../actions";
+import { getEmployeePreviewContextAction } from "@/app/dev/employee-preview/actions";
+import { getPromotionByStoreAction } from "@/app/admin/promotions/actions";
 
 type Context = {
   userId: number;
@@ -24,6 +26,9 @@ const MAX_SIZE = 150 * 1024 * 1024;
 
 export default function SalesVideoUploadPage() {
   const router = useRouter();
+  const [previewMode, setPreviewMode] = useState(false);
+  const [previewStoreCode, setPreviewStoreCode] = useState("");
+  const previewHomePath = `/home?preview=1&storeCode=${encodeURIComponent(previewStoreCode)}`;
   const [context, setContext] = useState<Context | null>(null);
   const [loading, setLoading] = useState(true);
   const [promotionId, setPromotionId] = useState("");
@@ -32,7 +37,40 @@ export default function SalesVideoUploadPage() {
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    getSalesVideoContextAction().then((res) => {
+    const params = new URLSearchParams(window.location.search);
+    const isPreview = params.get("preview") === "1";
+    const storeCode = params.get("storeCode") || "";
+    setPreviewMode(isPreview);
+    setPreviewStoreCode(storeCode);
+    (async () => {
+      if (!isPreview) return getSalesVideoContextAction();
+      const context = await getEmployeePreviewContextAction(storeCode);
+      if (!context.success) return context;
+      const promoResult = await getPromotionByStoreAction(
+        context.store.store_code,
+        context.store.company_tag,
+        context.store.employee.id,
+        true,
+      );
+      if (!promoResult.success) {
+        return {
+          success: false as const,
+          message: promoResult.message || "โหลดแคมเปญไม่สำเร็จ",
+        };
+      }
+      return {
+        success: true as const,
+        userId: context.store.employee.id,
+        userName: context.store.employee.display_name,
+        storeCode: context.store.store_code,
+        storeName: context.store.store_name,
+        account: context.store.account,
+        promotions: (promoResult.promotions || []).map((promo) => ({
+          id: Number(promo.id),
+          title: promo.title || promo.campaign_title || "โปรโมชั่น",
+        })),
+      };
+    })().then((res) => {
       if (res.success) {
         const ctx = res as unknown as Context;
         setContext(ctx);
@@ -45,8 +83,19 @@ export default function SalesVideoUploadPage() {
           text: res.message,
           icon: "warning",
           confirmButtonColor: "#1e3a8a",
-        }).then(() => router.push("/home"));
+        }).then(() =>
+          router.push(isPreview ? "/dev/employee-preview" : "/home"),
+        );
       }
+    }).catch((error) => {
+      Swal.fire(
+        "โหลดหน้า Preview ไม่สำเร็จ",
+        error instanceof Error ? error.message : "กรุณาลองใหม่",
+        "error",
+      ).then(() =>
+        router.push(isPreview ? "/dev/employee-preview" : "/home"),
+      );
+    }).finally(() => {
       setLoading(false);
     });
   }, [router]);
@@ -69,6 +118,15 @@ export default function SalesVideoUploadPage() {
 
   const handleUpload = async () => {
     if (!context || !file) return;
+    if (previewMode) {
+      await Swal.fire({
+        title: "โหมด Preview",
+        text: "คลิปจะแสดงตัวอย่างในหน้านี้เท่านั้นและไม่ถูกอัปโหลดจริง",
+        icon: "info",
+        confirmButtonColor: "#1e3a8a",
+      });
+      return;
+    }
     setUploading(true);
     try {
       const signed = await createSalesVideoUploadAction({
@@ -121,7 +179,9 @@ export default function SalesVideoUploadPage() {
         <div className="max-w-md mx-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => router.push("/home")}
+            onClick={() =>
+              router.push(previewMode ? previewHomePath : "/home")
+            }
             className="p-1 hover:bg-blue-800 rounded-lg cursor-pointer"
           >
             <ArrowLeft size={20} />
@@ -137,6 +197,11 @@ export default function SalesVideoUploadPage() {
       </header>
 
       <main className="max-w-md mx-auto px-4 mt-4 space-y-4 text-left">
+        {previewMode && (
+          <div className="rounded-xl border border-violet-200 bg-violet-50 p-3 text-[11px] font-bold text-violet-900">
+            PREVIEW · เลือกและเล่นตัวอย่างคลิปได้ แต่จะไม่มีการอัปโหลดหรือบันทึกจริง
+          </div>
+        )}
         {loading ? (
           <p className="text-center text-xs font-bold">กำลังโหลด...</p>
         ) : (

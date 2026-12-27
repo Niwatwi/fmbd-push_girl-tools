@@ -41,6 +41,7 @@ export async function middleware(request: NextRequest) {
   }
   if (
     pathname.startsWith("/admin") ||
+    pathname.startsWith("/dev") ||
     pathname.startsWith("/customer-portal")
   ) {
     const session = await verifyUserSessionToken(
@@ -54,7 +55,20 @@ export async function middleware(request: NextRequest) {
     }
 
     if (pathname.startsWith("/admin") && session.role !== "admin") {
-      return NextResponse.redirect(new URL("/", request.url));
+      return NextResponse.redirect(
+        new URL(session.role === "dev" ? "/dev" : "/", request.url),
+      );
+    }
+    if (pathname.startsWith("/dev") && session.role !== "dev") {
+      return NextResponse.redirect(
+        new URL(session.role === "admin" ? "/admin" : "/", request.url),
+      );
+    }
+    if (
+      pathname.startsWith("/customer-portal") &&
+      session.role === "dev"
+    ) {
+      return NextResponse.redirect(new URL("/dev", request.url));
     }
     if (
       pathname.startsWith("/customer-portal") &&

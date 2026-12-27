@@ -223,9 +223,11 @@ function Sparkline({
 export default function PerformanceDashboard({
   userId,
   initialStoreCode = "",
+  previewMode = false,
 }: {
   userId: number;
   initialStoreCode?: string;
+  previewMode?: boolean;
 }) {
   const router = useRouter();
   const [history, setHistory] = useState<History>({
@@ -242,6 +244,7 @@ export default function PerformanceDashboard({
   const [date, setDate] = useState(thaiToday);
   const [account, setAccount] = useState("");
   const [storeCode, setStoreCode] = useState(initialStoreCode);
+  const previewHomePath = `/home?preview=1&storeCode=${encodeURIComponent(initialStoreCode)}`;
   const [promotionId, setPromotionId] = useState("");
   const [chartType, setChartType] = useState<"bar" | "line">("bar");
   const [chartMetric, setChartMetric] = useState<"products" | "target">(
@@ -642,7 +645,9 @@ export default function PerformanceDashboard({
               type="button"
               title="กลับ"
               aria-label="กลับ"
-              onClick={() => router.push("/home")}
+              onClick={() =>
+                router.push(previewMode ? previewHomePath : "/home")
+              }
               className="p-2"
             >
               <ArrowLeft size={20} />
@@ -673,9 +678,18 @@ export default function PerformanceDashboard({
         </div>
       </header>
       <main className="mx-auto max-w-3xl space-y-4 px-4 pt-4">
+        {previewMode && (
+          <div className="rounded-lg border border-violet-200 bg-violet-50 p-3 text-xs font-bold text-violet-900">
+            PREVIEW · ดู Dashboard ของพนักงานได้โดยไม่เปลี่ยนแปลงข้อมูลจริง
+          </div>
+        )}
         <div className="text-right">
           <Link
-            href={`/dashboard?userId=${userId}&view=legacy`}
+            href={
+              previewMode
+                ? `/dashboard?preview=1&storeCode=${encodeURIComponent(initialStoreCode)}&userId=${userId}&view=legacy`
+                : `/dashboard?userId=${userId}&view=legacy`
+            }
             className="text-xs font-bold text-blue-700 underline"
           >
             ดู Incentive แบบเดิม

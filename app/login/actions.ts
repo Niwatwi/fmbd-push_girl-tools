@@ -271,7 +271,7 @@ export async function handleLogin(
     const { data: user, error } = await supabase
       .from("user_profiles")
       .select(
-        "id, username, employee_id, password_text, display_name, company_tag, area, is_active, image_url",
+        "id, username, employee_id, password_text, display_name, company_tag, area, is_active, image_url, role",
       )
       .eq("username", cleanUsername)
       .maybeSingle();
@@ -321,6 +321,22 @@ export async function handleLogin(
       }
     }
 
+    const isDeveloper =
+      String(user.role || "")
+        .trim()
+        .toLowerCase() === "dev";
+    const isController =
+      String(user.username || "")
+        .trim()
+        .toUpperCase() === "CONTROLLER";
+    if (isDeveloper !== isController) {
+      return {
+        success: false,
+        message:
+          "สิทธิ์ Developer กำหนดให้บัญชี CONTROLLER เท่านั้น กรุณาติดต่อผู้ดูแลระบบ",
+      };
+    }
+
     const isAdmin = [user.username, user.employee_id, user.company_tag].some(
       (identifier) =>
         ADMIN_IDENTIFIERS.has(
@@ -329,9 +345,13 @@ export async function handleLogin(
             .toUpperCase(),
         ),
     );
-    let role: "admin" | "staff" | "koe" = isAdmin ? "admin" : "staff";
+    let role: "admin" | "staff" | "koe" | "dev" = isDeveloper
+      ? "dev"
+      : isAdmin
+        ? "admin"
+        : "staff";
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    if (!isAdmin && serviceKey) {
+    if (!isAdmin && !isDeveloper && serviceKey) {
       const privilegedClient = createClient(supabaseUrl, serviceKey, {
         auth: { autoRefreshToken: false, persistSession: false },
       });
@@ -402,7 +422,12 @@ export async function handleLogout() {
 // ดึงร้านค้าที่ผูกกับ username ของพนักงานผ่าน mer_code
 export async function getStoresByUsername(username: string) {
   const session = await getUserSession();
-  if (!session || (session.role !== "admin" && session.username !== username)) {
+  if (
+    !session ||
+    (session.role !== "admin" &&
+      session.role !== "dev" &&
+      session.username !== username)
+  ) {
     throw new Error("กรุณาเข้าสู่ระบบด้วยบัญชีที่ได้รับอนุญาต");
   }
   const cleanUsername = username.trim();

@@ -6,6 +6,7 @@ import {
   getUserSession,
   requireAdminSession,
   requireUserOrAdminSession,
+  requireUserOrAdminOrDeveloperSession,
 } from "@/utils/auth";
 import {
   matchesPromotionStaffGroup,
@@ -255,6 +256,7 @@ export async function getTodayActiveAttendance() {
       user: {
         id: userId,
         display_name: profileResult.data?.display_name || session.display_name,
+        role: session.role,
       },
       log: data
         ? {
@@ -267,7 +269,11 @@ export async function getTodayActiveAttendance() {
   } catch (error: any) {
     return {
       success: false,
-      user: { id: userId, display_name: session.display_name },
+      user: {
+        id: userId,
+        display_name: session.display_name,
+        role: session.role,
+      },
       log: null,
       message: error.message,
     };
@@ -277,7 +283,7 @@ export async function getTodayActiveAttendance() {
 async function requireCurrentStore(storeCode: string) {
   const session = await getUserSession();
   if (!session) throw new Error("กรุณาเข้าสู่ระบบ");
-  if (session.role === "admin") return;
+  if (session.role === "admin" || session.role === "dev") return;
   const attendance = await getTodayActiveAttendance();
   if (!attendance.success || attendance.log?.store_code !== storeCode) {
     throw new Error("ไม่มีสิทธิ์เข้าดูข้อมูลร้านนี้");
@@ -342,7 +348,7 @@ export async function getPromotionGiftInventoryAction(
   storeCode: string,
   userId: number,
 ) {
-  await requireUserOrAdminSession(userId);
+  await requireUserOrAdminOrDeveloperSession(userId);
   await requireCurrentStore(storeCode);
   const supabase = getClientInstance();
   const [receiptsResult, reportsResult] = await Promise.all([
@@ -783,7 +789,7 @@ export async function getLatestSavedReportAction(
   userId: number,
   storeCode: string,
 ) {
-  await requireUserOrAdminSession(userId);
+  await requireUserOrAdminOrDeveloperSession(userId);
   const supabase = getClientInstance();
   try {
     const { data: report, error } = await supabase

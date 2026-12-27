@@ -41,6 +41,7 @@ type ManagedUser = {
   payroll_cycle?: "STANDARD" | "LEGACY_PG_3_DAY";
   image_url: string | null;
   is_active: boolean;
+  role?: string | null;
 };
 type StoreGroup = {
   area: string;
@@ -597,7 +598,10 @@ export default function ManagedUsersPage() {
                     <p className="mt-1 text-xs text-slate-500">
                       {user.username} · {user.company_tag} ·{" "}
                       {user.area || "ไม่ระบุ Area"} ·{" "}
-                      {user.is_active ? "ใช้งาน" : "ระงับ"}
+                      {user.role?.toLowerCase() === "dev"
+                        ? "Developer"
+                        : "บัญชีผู้ใช้"}{" "}
+                      · {user.is_active ? "ใช้งาน" : "ระงับ"}
                     </p>
                   </div>
                 </div>
@@ -607,6 +611,7 @@ export default function ManagedUsersPage() {
                     title="แก้ไขข้อมูลผู้ใช้"
                     aria-label={`แก้ไขข้อมูล ${user.display_name}`}
                     onClick={() => editUser(user)}
+                    disabled={user.role?.toLowerCase() === "dev"}
                     className="rounded border border-slate-300 p-2"
                   >
                     <Pencil size={16} />
@@ -619,13 +624,14 @@ export default function ManagedUsersPage() {
                       setResetId(user.id);
                       setNewPassword("");
                     }}
+                    disabled={user.role?.toLowerCase() === "dev"}
                     className="rounded border border-slate-300 p-2"
                   >
                     <KeyRound size={16} />
                   </button>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || user.role?.toLowerCase() === "dev"}
                     onClick={() => void changeStatus(user)}
                     className="rounded border border-slate-300 px-3 py-2 text-xs font-bold"
                   >

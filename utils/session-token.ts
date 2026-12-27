@@ -5,7 +5,7 @@ export interface UserSession {
   company_tag: string;
   area: string;
   image_url: string;
-  role: "admin" | "staff" | "koe";
+  role: "admin" | "staff" | "koe" | "dev";
   credential_stamp: string;
   expires_at: number;
 }
@@ -89,7 +89,8 @@ export async function verifyUserSessionToken(
       !Number.isInteger(session.id) ||
       (session.role !== "admin" &&
         session.role !== "staff" &&
-        session.role !== "koe") ||
+        session.role !== "koe" &&
+        session.role !== "dev") ||
       typeof session.credential_stamp !== "string" ||
       !Number.isInteger(session.expires_at) ||
       session.expires_at <= Math.floor(Date.now() / 1000)

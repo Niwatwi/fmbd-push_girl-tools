@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import Swal from "sweetalert2";
 import ThemeToggle from "./components/ThemeToggle";
 import { getCurrentUserPromotionBriefAction } from "@/app/admin/promotions/actions";
+import { getPromotionByStoreAction } from "@/app/admin/promotions/actions";
 import { getKoeUnreadMessageCountAction } from "@/app/koe/actions";
 import {
   handleLogout,
@@ -14,6 +15,7 @@ import {
   saveCheckOutAction,
   getStoresByUsername,
 } from "./login/actions";
+import type { EmployeePreviewStore } from "@/app/dev/employee-preview/actions";
 import {
   MapPin,
   Camera,
@@ -55,7 +57,15 @@ interface CompetitorProductCard {
   imageUrl: string;
 }
 
-export default function PghMainHubClient({ user }: { user: UserSession }) {
+export default function PghMainHubClient({
+  user,
+  previewMode = false,
+  previewStore,
+}: {
+  user: UserSession;
+  previewMode?: boolean;
+  previewStore?: EmployeePreviewStore;
+}) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -113,8 +123,17 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
     try {
       const [storeRes, attendRes, promotionRes] = await Promise.all([
         getStoresByUsername(user.username || ""),
-        checkTodayAttendance(user.id),
-        user.role === "koe"
+        previewMode
+          ? Promise.resolve({ success: true, log: null, logs: [] })
+          : checkTodayAttendance(user.id),
+        previewMode && previewStore
+          ? getPromotionByStoreAction(
+              previewStore.store_code,
+              previewStore.company_tag,
+              user.id,
+              true,
+            )
+          : user.role === "koe"
           ? Promise.resolve(null)
           : getCurrentUserPromotionBriefAction().catch((error) => {
               console.error("Load home campaign products failed", error);
@@ -124,7 +143,9 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
       const stores = storeRes.success ? storeRes.stores : [];
       setStoresList(stores);
       setVisitedStoreCodes(
-        (attendRes.logs || []).map((item: any) => String(item.store_code)),
+        previewMode
+          ? []
+          : (attendRes.logs || []).map((item: any) => String(item.store_code)),
       );
       setSelectedStoreIndex(0);
 
@@ -163,7 +184,17 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
       }
       setCompetitorProducts(Array.from(competitorMap.values()));
 
-      if (attendRes.success && attendRes.log) {
+      if (previewMode && previewStore) {
+        setLogId(null);
+        setActiveStoreDisplay({
+          store_code: previewStore.store_code,
+          store_name: previewStore.store_name,
+          img_store: previewStore.img_store,
+        });
+        setAttendanceStatus("checked_in");
+        setCheckInTime(null);
+        setCheckOutTime(null);
+      } else if (attendRes.success && attendRes.log) {
         setLogId(attendRes.log.id);
         setActiveStoreDisplay({
           store_code: attendRes.log.store_code,
@@ -215,10 +246,10 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
     updateDateTime();
     const timer = setInterval(updateDateTime, 1000);
     return () => clearInterval(timer);
-  }, [user]);
+  }, [user, previewMode, previewStore]);
 
   useEffect(() => {
-    if (user.role !== "staff" && user.role !== "koe") {
+    if (previewMode || (user.role !== "staff" && user.role !== "koe")) {
       setUnreadKoeMessages(0);
       return;
     }
@@ -233,9 +264,19 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
       active = false;
       window.clearInterval(interval);
     };
-  }, [user.role, user.id]);
+  }, [previewMode, user.role, user.id]);
 
   const startAttendanceFlow = async (type: "checkin" | "checkout") => {
+    if (previewMode) {
+      await Swal.fire({
+        title: "โหมด Preview",
+        text: "การลงเวลาในโหมด Preview จะไม่บันทึกข้อมูลจริง",
+        icon: "info",
+        confirmButtonColor: "#1e3a8a",
+      });
+      return;
+    }
+
     if (type === "checkin" && attendanceStatus === "checked_in") {
       Swal.fire({
         title: "ยังไม่ได้ Check-out",
@@ -374,6 +415,10 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
   };
 
   const onLogoutClick = async () => {
+    if (previewMode) {
+      router.push("/dev/employee-preview");
+      return;
+    }
     const result = await Swal.fire({
       title: "ออกจากระบบ?",
       icon: "warning",
@@ -385,6 +430,11 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
       router.push("/login");
     }
   };
+  const previewParams = previewMode
+    ? `preview=1&storeCode=${encodeURIComponent(previewStore?.store_code || "")}`
+    : "";
+  const employeeRoute = (path: string) =>
+    previewMode ? `${path}?${previewParams}` : path;
 
   return (
     <div className="staff-theme min-h-screen bg-green-200 text-slate-900 font-sans antialiased pb-12 select-none">
@@ -445,6 +495,23 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
       </header>
 
       <main className="max-w-md mx-auto px-4 mt-6 space-y-4">
+        {previewMode && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 p-3 text-left">
+            <p className="text-[11px] font-bold text-violet-900">
+              PREVIEW · {previewStore?.account} · {previewStore?.store_name}
+              <span className="block font-medium">
+                ทดสอบหน้าจอได้ แต่ไม่มีการบันทึกข้อมูลจริง
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={() => router.push("/dev/employee-preview")}
+              className="shrink-0 rounded-lg bg-violet-700 px-3 py-2 text-[10px] font-black text-white"
+            >
+              เปลี่ยนร้าน
+            </button>
+          </div>
+        )}
         <div className="flex items-center justify-between bg-white p-3 px-4 rounded-xl shadow-sm border border-slate-200">
           <div className="flex items-center gap-2 text-blue-900 font-black">
             <Clock size={16} />
@@ -571,12 +638,17 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
         {user.role === "koe" ? (
           <div className="space-y-3">
             <button
-              onClick={() => router.push("/koe/chat")}
+              onClick={() =>
+                previewMode
+                  ? undefined
+                  : router.push("/koe/chat")
+              }
+              disabled={previewMode}
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
                 <MessageCircle className="text-blue-600" /> ข้อความประสานงานกับ
-                KOE
+                KOE{previewMode ? " (ปิดใน Preview)" : ""}
               </span>
               {unreadKoeMessages > 0 && (
                 <span
@@ -590,17 +662,27 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
             </button>
 
             <button
-              onClick={() => router.push("/koe")}
+              onClick={() =>
+                previewMode ? undefined : router.push("/koe")
+              }
+              disabled={previewMode}
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
                 <Users className="text-blue-600" /> ทีมและผลงาน KOE
+                {previewMode ? " (ปิดใน Preview)" : ""}
               </span>
               <ChevronRight size={16} />
             </button>
 
             <button
-              onClick={() => router.push(`/daily-report?userId=${user?.id}`)}
+              onClick={() =>
+                router.push(
+                  previewMode
+                    ? `/daily-report?${previewParams}&userId=${user.id}`
+                    : `/daily-report?userId=${user.id}`,
+                )
+              }
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
@@ -611,7 +693,9 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
             </button>
 
             <button
-              onClick={() => router.push("/sales-videos/upload")}
+              onClick={() =>
+                router.push(employeeRoute("/sales-videos/upload"))
+              }
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
@@ -622,7 +706,7 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
             </button>
 
             <button
-              onClick={() => router.push("/promotions")}
+              onClick={() => router.push(employeeRoute("/promotions"))}
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
@@ -633,7 +717,13 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
             </button>
 
             <button
-              onClick={() => router.push(`/dashboard?userId=${user?.id}`)}
+              onClick={() =>
+                router.push(
+                  previewMode
+                    ? `/dashboard?${previewParams}&userId=${user.id}`
+                    : `/dashboard?userId=${user.id}`,
+                )
+              }
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
@@ -673,11 +763,12 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
 
         {user.role !== "koe" && (
           <div className="space-y-3">
-            {["BA_SUPERVISOR", "SUPERVISOR"].includes(
+            {!previewMode &&
+              ["BA_SUPERVISOR", "SUPERVISOR"].includes(
               String(user.company_tag || "")
                 .trim()
                 .toUpperCase(),
-            ) && (
+              ) && (
               <button
                 onClick={() => router.push("/koe")}
                 className="w-full bg-white p-4 rounded-xl border border-blue-200 flex items-center justify-between hover:border-blue-400 transition"
@@ -688,7 +779,7 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
                 <ChevronRight size={16} />
               </button>
             )}
-            {user.role === "staff" && (
+            {!previewMode && user.role === "staff" && (
               <button
                 onClick={() => router.push("/koe/chat")}
                 className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
@@ -709,7 +800,13 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
               </button>
             )}
             <button
-              onClick={() => router.push(`/daily-report?userId=${user.id}`)}
+              onClick={() =>
+                router.push(
+                  previewMode
+                    ? `/daily-report?${previewParams}&userId=${user.id}`
+                    : `/daily-report?userId=${user.id}`,
+                )
+              }
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
@@ -719,7 +816,9 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
               <ChevronRight size={16} />
             </button>
             <button
-              onClick={() => router.push("/sales-videos/upload")}
+              onClick={() =>
+                router.push(employeeRoute("/sales-videos/upload"))
+              }
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
@@ -729,7 +828,7 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
               <ChevronRight size={16} />
             </button>
             <button
-              onClick={() => router.push("/promotions")}
+              onClick={() => router.push(employeeRoute("/promotions"))}
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">
@@ -739,7 +838,13 @@ export default function PghMainHubClient({ user }: { user: UserSession }) {
               <ChevronRight size={16} />
             </button>
             <button
-              onClick={() => router.push(`/dashboard?userId=${user.id}`)}
+              onClick={() =>
+                router.push(
+                  previewMode
+                    ? `/dashboard?${previewParams}&userId=${user.id}`
+                    : `/dashboard?userId=${user.id}`,
+                )
+              }
               className="w-full bg-white p-4 rounded-xl border flex items-center justify-between hover:border-blue-400 transition"
             >
               <span className="font-black text-slate-800 flex items-center gap-3">

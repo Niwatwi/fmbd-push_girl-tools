@@ -5,10 +5,17 @@ import { redirect } from "next/navigation";
 import DashboardClient from "./PerformanceDashboard";
 import LegacyDashboardClient from "./DashboardClient";
 import { getUserSession } from "@/utils/auth";
+import { getEmployeePreviewContextAction } from "@/app/dev/employee-preview/actions";
 
 // 🌟 ตัวจัดการฝั่ง Server: รองรับการอ่าน Query Parameters จาก URL หลังบ้าน
 interface PageProps {
-  searchParams: Promise<{ userId?: string; view?: string; store?: string }>;
+  searchParams: Promise<{
+    userId?: string;
+    view?: string;
+    store?: string;
+    preview?: string;
+    storeCode?: string;
+  }>;
 }
 
 // ฟังก์ชันแปลงเวลา ISO UTC เป็นเวลาไทย (Asia/Bangkok)
@@ -38,13 +45,24 @@ export default async function DashboardPage({ searchParams }: PageProps) {
   const session = await getUserSession();
   if (!session) redirect("/login");
   if (session.role === "koe" && !resolvedParams.userId) redirect("/koe");
-  const requestedUserId = resolvedParams.userId
-    ? Number(resolvedParams.userId)
-    : session.id;
-  const userId =
-    Number.isSafeInteger(requestedUserId) && requestedUserId > 0
-      ? requestedUserId
+  let userId = session.id;
+  let storeCode = resolvedParams.store || "";
+  if (resolvedParams.preview === "1") {
+    const preview = await getEmployeePreviewContextAction(
+      resolvedParams.storeCode || "",
+    );
+    if (!preview.success) redirect("/dev/employee-preview");
+    userId = preview.store.employee.id;
+    storeCode = preview.store.store_code;
+  } else {
+    const requestedUserId = resolvedParams.userId
+      ? Number(resolvedParams.userId)
       : session.id;
+    userId =
+      Number.isSafeInteger(requestedUserId) && requestedUserId > 0
+        ? requestedUserId
+        : session.id;
+  }
 
   return (
     <Suspense
@@ -60,11 +78,16 @@ export default async function DashboardPage({ searchParams }: PageProps) {
       }
     >
       {resolvedParams.view === "legacy" ? (
-        <LegacyDashboardClient userId={userId} />
+        <LegacyDashboardClient
+          userId={userId}
+          previewMode={resolvedParams.preview === "1"}
+          previewStoreCode={storeCode}
+        />
       ) : (
         <DashboardClient
           userId={userId}
-          initialStoreCode={resolvedParams.store || ""}
+          initialStoreCode={storeCode}
+          previewMode={resolvedParams.preview === "1"}
         />
       )}
     </Suspense>

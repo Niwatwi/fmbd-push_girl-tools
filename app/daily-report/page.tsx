@@ -33,6 +33,7 @@ import {
   receivePromotionGiftStockAction,
   uploadDailyReportPhotoAction,
 } from "./actions";
+import { getEmployeePreviewContextAction } from "@/app/dev/employee-preview/actions";
 import {
   getPromotionByStoreAction,
   type PromotionConfig,
@@ -123,6 +124,11 @@ const QUICK_PRODUCTS = [
     label: "เทนเดอร์ อเนกประสงค์ 6+2",
     className: "bg-red-50 hover:bg-red-100 text-red-800 border-red-200",
   },
+  {
+    barcode: "8858678422653",
+    label: "เทนเดอร์ อเนกประสงค์ 6+2 พิคยัวร์ไซส์",
+    className: "bg-red-50 hover:bg-red-100 text-red-800 border-red-200",
+  },
 ];
 
 const PHOTO_SUFFIX = {
@@ -177,13 +183,17 @@ async function mapWithConcurrency<T, R>(
 
 export default function DailyReportPage() {
   const router = useRouter();
+  const [previewStoreCode, setPreviewStoreCode] = useState("");
+  const previewHomePath = `/home?preview=1&storeCode=${encodeURIComponent(previewStoreCode)}`;
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanIntervalRef = useRef<number | null>(null);
 
-  const [user, setUser] = useState<{ id: number; display_name: string } | null>(
-    null,
-  );
+  const [user, setUser] = useState<{
+    id: number;
+    display_name: string;
+    role: "admin" | "staff" | "koe" | "dev";
+  } | null>(null);
   const [attendanceLog, setAttendanceLog] = useState<{
     id: number;
     store_code: string;
@@ -192,6 +202,7 @@ export default function DailyReportPage() {
     store_company_tag?: string;
   } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [previewMode, setPreviewMode] = useState(false);
   const [promotionData, setPromotionData] = useState<PromotionConfig | null>(
     null,
   );
@@ -308,12 +319,14 @@ export default function DailyReportPage() {
     let cancelled = false;
     // ฉบับร่างว่าง (ไม่มีสินค้า) ไม่นับ เพื่อให้ยังดึงรายงานล่าสุดจากเซิร์ฟเวอร์ได้
     let hasLocalDraft = false;
-    try {
-      const saved = JSON.parse(localStorage.getItem(draftKey) || "null");
-      hasLocalDraft =
-        Array.isArray(saved?.productsForm) && saved.productsForm.length > 0;
-    } catch {
-      hasLocalDraft = false;
+    if (!previewMode) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(draftKey) || "null");
+        hasLocalDraft =
+          Array.isArray(saved?.productsForm) && saved.productsForm.length > 0;
+      } catch {
+        hasLocalDraft = false;
+      }
     }
 
     // ไม่มีฉบับร่างในเครื่อง: ดึงรายงานล่าสุดที่บันทึกแล้วจากเซิร์ฟเวอร์มาเติม
@@ -409,48 +422,50 @@ export default function DailyReportPage() {
       }
     };
 
-    try {
-      const raw = localStorage.getItem(draftKey);
-      if (raw) {
-        const d = JSON.parse(raw);
-        if (Array.isArray(d.productsForm)) setProductsForm(d.productsForm);
-        if (d.traffic !== undefined) setTraffic(d.traffic);
-        if (d.approach !== undefined) setApproach(d.approach);
-        if (d.closedSales !== undefined) setClosedSales(d.closedSales);
-        if (d.giftNourishGiven !== undefined)
-          setGiftNourishGiven(d.giftNourishGiven);
-        if (d.giftGivenQuantities)
-          setGiftGivenQuantities(d.giftGivenQuantities);
-        if (d.competitorPrices) setCompetitorPrices(d.competitorPrices);
-        if (d.competitorSales) setCompetitorSales(d.competitorSales);
-        if (d.competitorPhotos) setCompetitorPhotos(d.competitorPhotos);
-        if (d.remark !== undefined) setRemark(d.remark);
-        if (d.feedback !== undefined) setFeedback(d.feedback);
-        if (d.compPromo !== undefined) setCompPromo(d.compPromo);
-        if (d.activityPhotos) {
-          setActivityPhotos((prev) =>
-            prev.map((p) => ({
-              ...p,
-              base64: d.activityPhotos[p.type] || "",
-            })),
-          );
+    if (!previewMode) {
+      try {
+        const raw = localStorage.getItem(draftKey);
+        if (raw) {
+          const d = JSON.parse(raw);
+          if (Array.isArray(d.productsForm)) setProductsForm(d.productsForm);
+          if (d.traffic !== undefined) setTraffic(d.traffic);
+          if (d.approach !== undefined) setApproach(d.approach);
+          if (d.closedSales !== undefined) setClosedSales(d.closedSales);
+          if (d.giftNourishGiven !== undefined)
+            setGiftNourishGiven(d.giftNourishGiven);
+          if (d.giftGivenQuantities)
+            setGiftGivenQuantities(d.giftGivenQuantities);
+          if (d.competitorPrices) setCompetitorPrices(d.competitorPrices);
+          if (d.competitorSales) setCompetitorSales(d.competitorSales);
+          if (d.competitorPhotos) setCompetitorPhotos(d.competitorPhotos);
+          if (d.remark !== undefined) setRemark(d.remark);
+          if (d.feedback !== undefined) setFeedback(d.feedback);
+          if (d.compPromo !== undefined) setCompPromo(d.compPromo);
+          if (d.activityPhotos) {
+            setActivityPhotos((prev) =>
+              prev.map((p) => ({
+                ...p,
+                base64: d.activityPhotos[p.type] || "",
+              })),
+            );
+          }
         }
+      } catch {
+        // ฉบับร่างเสียหาย ให้เริ่มใหม่
       }
-    } catch {
-      // ฉบับร่างเสียหาย ให้เริ่มใหม่
     }
     loadSavedReport()
       .catch((error) => console.error("Load saved report failed:", error))
       .finally(() => {
-        if (!cancelled) draftReadyRef.current = true;
+        if (!cancelled) draftReadyRef.current = !previewMode;
       });
     return () => {
       cancelled = true;
     };
-  }, [draftKey]);
+  }, [draftKey, previewMode]);
 
   useEffect(() => {
-    if (!draftKey || !draftReadyRef.current) return;
+    if (!draftKey || previewMode || !draftReadyRef.current) return;
     const timer = window.setTimeout(() => {
       const keep = (v: string) => (v?.startsWith("https://") ? v : "");
       const photoSet = (p: Partial<Record<ProductPhotoField, string>>) => ({
@@ -504,6 +519,7 @@ export default function DailyReportPage() {
     feedback,
     compPromo,
     activityPhotos,
+    previewMode,
   ]);
 
   const competitorPromotionItems = (activePromotion?.items || []).filter(
@@ -516,6 +532,43 @@ export default function DailyReportPage() {
   useEffect(() => {
     const fetchAttendanceStatus = async () => {
       setLoading(true);
+
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("preview") === "1") {
+        const storeCode = params.get("storeCode") || "";
+        setPreviewStoreCode(storeCode);
+        const preview = await getEmployeePreviewContextAction(
+          storeCode,
+        );
+        if (!preview.success) {
+          Swal.fire({
+            title: "ไม่สามารถเปิด Preview ได้",
+            text: preview.message,
+            icon: "warning",
+            confirmButtonColor: "#1e3a8a",
+          }).then(() => router.push("/dev/employee-preview"));
+          setLoading(false);
+          return;
+        }
+        setPreviewMode(true);
+        setUser(preview.store.employee);
+        setAttendanceLog({
+          id: 0,
+          store_code: preview.store.store_code,
+          store_name: preview.store.store_name,
+          staff_group: preview.store.employee.company_tag,
+          store_company_tag: preview.store.company_tag,
+        });
+        const giftRes = await getStoreInitialGiftsAction(
+          preview.store.store_code,
+        );
+        if (giftRes.success) {
+          setGiftOrangeBefore(giftRes.giftOrangeBefore?.toString() || "0");
+          setGiftNourishBefore(giftRes.giftNourishBefore?.toString() || "0");
+        }
+        setLoading(false);
+        return;
+      }
 
       const res = await getTodayActiveAttendance();
       if (!res.user) {
@@ -536,7 +589,7 @@ export default function DailyReportPage() {
             setGiftNourishBefore(giftRes.giftNourishBefore?.toString() || "0");
           }
         }
-      } else {
+      } else if (!(res.success && res.user.role === "admin")) {
         Swal.fire({
           title: "ปฏิเสธการเข้าถึง",
           text: `กรุณาลงเวลาทำงาน Check-in ที่หน้าหลักเพื่อเปิดใช้งานระบบส่งรายงานกิจกรรมค่ะ (Debug ID: ${currentUserId})`,
@@ -630,6 +683,15 @@ export default function DailyReportPage() {
 
   const handleReceiveGiftStock = async (giftKey: string) => {
     if (!activePromotion || !attendanceLog || !user?.id) return;
+    if (previewMode) {
+      await Swal.fire({
+        title: "โหมด Preview",
+        text: "การรับของแถมในโหมด Preview จะไม่บันทึกข้อมูลจริง",
+        icon: "info",
+        confirmButtonColor: "#1e3a8a",
+      });
+      return;
+    }
     const quantity = Number(giftReceiptQuantities[giftKey] || 0);
     const result = await receivePromotionGiftStockAction({
       promotionId: activePromotion.id,
@@ -841,7 +903,7 @@ export default function DailyReportPage() {
     prefix: string,
     apply: (url: string) => void,
   ) => {
-    if (!user?.id) return;
+    if (previewMode || !user?.id) return;
     uploadDailyReportPhotoAction({ userId: user.id, base64, prefix })
       .then((result) => {
         if (result.success && result.url) apply(result.url);
@@ -1051,6 +1113,15 @@ export default function DailyReportPage() {
 
   const onFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (previewMode) {
+      await Swal.fire({
+        title: "โหมด Preview",
+        text: "การส่งรายงานในโหมด Preview จะไม่บันทึกข้อมูลจริง",
+        icon: "info",
+        confirmButtonColor: "#1e3a8a",
+      });
+      return;
+    }
     if (!attendanceLog) return;
 
     if (productsForm.length === 0) {
@@ -1434,7 +1505,9 @@ export default function DailyReportPage() {
         <div className="max-w-md mx-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => router.push("/home")}
+            onClick={() =>
+              router.push(previewMode ? previewHomePath : "/home")
+            }
             className="p-1 hover:bg-blue-800 rounded-lg transition cursor-pointer"
           >
             <ArrowLeft size={20} />
@@ -1490,6 +1563,13 @@ export default function DailyReportPage() {
       )}
 
       <main className="max-w-md mx-auto px-4 mt-4 space-y-4">
+        {previewMode && (
+          <div className="rounded-xl border border-violet-200 bg-violet-50 p-3 text-left text-[11px] font-bold text-violet-900">
+            PREVIEW · ทดสอบหน้ารายงานได้โดยไม่ต้อง Check-in
+            <br />
+            การส่งรายงานและการเปลี่ยนแปลงจะไม่ถูกบันทึกจริง
+          </div>
+        )}
         {/* การ์ดข้อมูลสาขาปฏิบัติงานประจำวัน */}
         <div className="bg-slate-900 p-4 rounded-xl text-white flex items-center gap-3 shadow-xs">
           <div className="p-2.5 bg-white/10 text-amber-300 rounded-lg">
@@ -1499,7 +1579,12 @@ export default function DailyReportPage() {
             <p className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">
               สาขาเปิดงานประจำวัน
             </p>
-            <h3 className="text-xs font-black">{attendanceLog?.store_name}</h3>
+            <h3 className="text-xs font-black">
+              {attendanceLog?.store_name ||
+                (user?.role === "admin"
+                  ? "Admin: เข้าใช้งานได้โดยไม่ต้อง Check-in"
+                  : "")}
+            </h3>
           </div>
         </div>
 
@@ -2415,7 +2500,10 @@ export default function DailyReportPage() {
             type="submit"
             className="w-full bg-blue-900 text-white font-black py-3.5 rounded-xl text-xs flex items-center justify-center gap-2 hover:bg-blue-800 transition shadow-lg cursor-pointer"
           >
-            <Save size={16} /> บันทึกและนำส่งรายงานกิจกรรมประจำวัน
+            <Save size={16} />{" "}
+            {previewMode
+              ? "ทดลองส่งรายงาน (ไม่บันทึกจริง)"
+              : "บันทึกและนำส่งรายงานกิจกรรมประจำวัน"}
           </button>
         </form>
       </main>

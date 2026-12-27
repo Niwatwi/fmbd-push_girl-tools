@@ -45,7 +45,9 @@ export default function LoginPage() {
             .trim()
             .toUpperCase();
           const defaultPath =
-            role === "admin"
+            role === "dev"
+              ? "/dev"
+              : role === "admin"
               ? "/admin"
               : companyTag === "CUSTOMER"
                 ? "/customer-portal"
@@ -58,6 +60,7 @@ export default function LoginPage() {
           );
           const requestedPathAllowed =
             role === "admin" ||
+            (role === "dev" && requestedPath?.startsWith("/dev")) ||
             (companyTag === "CUSTOMER" &&
               requestedPath?.startsWith("/customer-portal")) ||
             (role === "koe" &&

@@ -23,7 +23,7 @@ export async function getUserSession() {
     const { data: profile, error } = await database
       .from("user_profiles")
       .select(
-        "id, username, employee_id, display_name, company_tag, area, image_url, is_active, password_text",
+        "id, username, employee_id, display_name, company_tag, area, image_url, is_active, password_text, role",
       )
       .eq("id", session.id)
       .maybeSingle();
@@ -47,9 +47,28 @@ export async function getUserSession() {
           .toUpperCase(),
       ),
     );
-    if (session.role === "admin" && !isAdmin) return null;
-    let role: "admin" | "staff" | "koe" = isAdmin ? "admin" : "staff";
-    if (!isAdmin) {
+    const isDeveloper =
+      String(profile.role || "")
+        .trim()
+        .toLowerCase() === "dev";
+    const isController =
+      String(profile.username || "")
+        .trim()
+        .toUpperCase() === "CONTROLLER";
+    if (
+      (isDeveloper && !isController) ||
+      (isDeveloper && session.role !== "dev") ||
+      (session.role === "dev" && !isDeveloper) ||
+      (session.role === "admin" && (!isAdmin || isDeveloper))
+    ) {
+      return null;
+    }
+    let role: "admin" | "staff" | "koe" | "dev" = isDeveloper
+      ? "dev"
+      : isAdmin
+        ? "admin"
+        : "staff";
+    if (!isAdmin && !isDeveloper) {
       const { data: koeAccount, error: koeError } = await database
         .from("koe_accounts")
         .select("user_id")
@@ -86,6 +105,27 @@ export async function requireAdminSession() {
   const session = await getUserSession();
   if (session?.role !== "admin") {
     throw new Error("กรุณาเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ");
+  }
+  return session;
+}
+
+export async function requireDeveloperSession() {
+  const session = await getUserSession();
+  if (session?.role !== "dev") {
+    throw new Error("ฟังก์ชันนี้สำหรับบัญชี Developer เท่านั้น");
+  }
+  return session;
+}
+
+export async function requireUserOrAdminOrDeveloperSession(userId: number) {
+  const session = await getUserSession();
+  if (
+    !session ||
+    (session.role !== "admin" &&
+      session.role !== "dev" &&
+      session.id !== userId)
+  ) {
+    throw new Error("กรุณาเข้าสู่ระบบด้วยบัญชีที่ได้รับอนุญาต");
   }
   return session;
 }

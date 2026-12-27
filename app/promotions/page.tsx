@@ -14,8 +14,12 @@ import {
   Tag,
 } from "lucide-react";
 import ThemeToggle from "../components/ThemeToggle";
-import { getCurrentUserPromotionBriefAction } from "@/app/admin/promotions/actions";
+import {
+  getCurrentUserPromotionBriefAction,
+  getPromotionByStoreAction,
+} from "@/app/admin/promotions/actions";
 import { getPromotionBriefMediaAction } from "@/app/admin/promotion-briefs/actions";
+import { getEmployeePreviewContextAction } from "@/app/dev/employee-preview/actions";
 
 interface BriefVideo {
   id: string | number;
@@ -35,6 +39,9 @@ interface BriefDocument {
 
 export default function PromotionsBriefPage() {
   const router = useRouter();
+  const [previewMode, setPreviewMode] = useState(false);
+  const [previewStoreCode, setPreviewStoreCode] = useState("");
+  const previewHomePath = `/home?preview=1&storeCode=${encodeURIComponent(previewStoreCode)}`;
   const [activeImageIndex, setActiveImageIndex] = useState<number | null>(null);
   const [activeVideoUrl, setActiveVideoUrl] = useState<string | null>(null);
   const [campaigns, setCampaigns] = useState<any[]>([]);
@@ -43,7 +50,24 @@ export default function PromotionsBriefPage() {
 
   useEffect(() => {
     let active = true;
-    getCurrentUserPromotionBriefAction()
+    const params = new URLSearchParams(window.location.search);
+    const isPreview = params.get("preview") === "1";
+    const storeCode = params.get("storeCode") || "";
+    setPreviewMode(isPreview);
+    setPreviewStoreCode(storeCode);
+    (async () => {
+      if (!isPreview) return getCurrentUserPromotionBriefAction();
+      const context = await getEmployeePreviewContextAction(storeCode);
+      if (!context.success) {
+        throw new Error(context.message);
+      }
+      return getPromotionByStoreAction(
+        context.store.store_code,
+        context.store.company_tag,
+        context.store.employee.id,
+        true,
+      );
+    })()
       .then(async (result) => {
         const matchedCampaigns = result.success ? result.promotions || [] : [];
         if (active) setCampaigns(matchedCampaigns);
@@ -179,7 +203,9 @@ export default function PromotionsBriefPage() {
         <div className="max-w-md mx-auto flex items-center gap-3">
           <button
             type="button"
-            onClick={() => router.push("/home")}
+            onClick={() =>
+              router.push(previewMode ? previewHomePath : "/home")
+            }
             className="p-2 hover:bg-blue-800 rounded-full transition"
           >
             <ChevronLeft size={20} />
@@ -332,7 +358,13 @@ export default function PromotionsBriefPage() {
                   )}
                   <button
                     type="button"
-                    onClick={() => router.push("/daily-report")}
+                    onClick={() =>
+                      router.push(
+                        previewMode
+                          ? `/daily-report?preview=1&storeCode=${encodeURIComponent(previewStoreCode)}`
+                          : "/daily-report",
+                      )
+                    }
                     className="mt-3 w-full rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800"
                   >
                     เปิดแบบฟอร์มรายงานรอบนี้

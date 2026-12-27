@@ -1,7 +1,6 @@
-"use client";
-
-import React from "react";
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { getUserSession } from "@/utils/auth";
 import {
   Clock,
   Wallet,
@@ -20,7 +19,10 @@ import {
   MessageCircle,
 } from "lucide-react";
 
-export default function AdminHubPage() {
+export default async function AdminHubPage() {
+  const session = await getUserSession();
+  if (session?.role !== "admin") redirect("/login?next=/admin");
+
   const adminModules = [
     {
       title: "อนุมัติ KPI ทีม KOE",

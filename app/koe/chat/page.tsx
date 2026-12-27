@@ -5,6 +5,7 @@ import KoeChat from "./view";
 export default async function Page() {
   const session = await getUserSession();
   if (!session) redirect("/login?next=/koe/chat");
+  if (session.role === "dev") redirect("/");
   if (
     session.role !== "admin" &&
     session.role !== "koe" &&

@@ -12,6 +12,21 @@ function database() {
   });
 }
 
+async function assertManagedUserIsNotDeveloper(
+  userId: number,
+  supabase = database(),
+) {
+  const { data: user, error } = await supabase
+    .from("user_profiles")
+    .select("role")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  if (String(user?.role || "").trim().toLowerCase() === "dev") {
+    throw new Error("บัญชี Developer ป้องกันการแก้ไขจากเครื่องมือ Admin");
+  }
+}
+
 function requirePasswordMigrationReady() {
   if (process.env.PASSWORD_HASH_UPGRADE_ENABLED !== "true") {
     throw new Error(
@@ -26,7 +41,7 @@ export async function listManagedUsersAction() {
     const { data, error } = await database()
       .from("user_profiles")
       .select(
-        "id, username, employee_id, display_name, company_tag, area, kpi_region, email, phone, employment_type, payroll_cycle, image_url, is_active",
+        "id, username, employee_id, display_name, company_tag, area, kpi_region, email, phone, employment_type, payroll_cycle, image_url, is_active, role",
       )
       .order("display_name");
     if (error) throw error;
@@ -202,6 +217,7 @@ export async function updateManagedUserAction(
       throw new Error("กรุณาเลือกรอบจ่ายเงินเดือน");
 
     const supabase = database();
+    await assertManagedUserIsNotDeveloper(userId, supabase);
     const updateData: Record<string, string | null> = {
       employee_id: String(input.employeeId || "").trim() || null,
       display_name: name,
@@ -276,7 +292,9 @@ export async function resetManagedUserPasswordAction(
       password.length > 128
     )
       throw new Error("รหัสผ่านต้องมี 8–128 ตัวอักษร");
-    const { data, error } = await database()
+    const supabase = database();
+    await assertManagedUserIsNotDeveloper(userId, supabase);
+    const { data, error } = await supabase
       .from("user_profiles")
       .update({ password_text: await hashPassword(password) })
       .eq("id", userId)
@@ -303,7 +321,9 @@ export async function setManagedUserActiveAction(
       throw new Error("ข้อมูลผู้ใช้ไม่ถูกต้อง");
     if (session.id === userId && !active)
       throw new Error("ไม่สามารถระงับบัญชีของตนเองได้");
-    const { data, error } = await database()
+    const supabase = database();
+    await assertManagedUserIsNotDeveloper(userId, supabase);
+    const { data, error } = await supabase
       .from("user_profiles")
       .update({ is_active: active })
       .eq("id", userId)
